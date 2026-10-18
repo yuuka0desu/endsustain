@@ -44,18 +44,19 @@ public final class FinaleMusicPlayer {
     /** 淡出时长（tick）：固定较短，保证切换干脆。 */
     private static final int FADE_OUT_TICKS = 20;
 
-    /** 音轨 → 声音事件注册名。与 sounds.json 的条目一一对应。 */
+    /**
+     * 音轨 → 声音事件注册名。与 sounds.json 的条目一一对应。
+     *
+     * <p>单曲模式：Boss 全阶段共用一首战斗音乐，曲目内部的分段编排负责情绪起伏。
+     */
     private static final ResourceLocation[] TRACK_SOUNDS = {
             null,                                                                    // IDLE：无音乐
-            new ResourceLocation(EndSustain.MOD_ID, "music.finale.encounter"),
-            new ResourceLocation(EndSustain.MOD_ID, "music.finale.battle"),
-            new ResourceLocation(EndSustain.MOD_ID, "music.finale.ultimate"),
-            new ResourceLocation(EndSustain.MOD_ID, "music.finale.death_tail")
+            new ResourceLocation(EndSustain.MOD_ID, "music.finale.battle")           // BATTLE
     };
 
-    /** 需要循环播放的音轨（仅战斗曲）。 */
+    /** 需要循环播放的音轨（战斗曲循环，避免战斗时长超出曲目时静音）。 */
     private static final boolean[] TRACK_LOOPING = {
-            false, false, true, false, false
+            false, true
     };
 
     /** 声音事件存在性缓存：避免每 tick 重复查询注册表。 */

@@ -51,20 +51,17 @@ public final class FinaleMusicState {
     private static final int EVAL_INTERVAL = 20;
 
     /**
-     * 音轨枚举。<b>声明顺序即优先级</b>——{@code ordinal()} 越大优先级越高。
-     * 多个 Boss 同时存在时取全局最高优先级命中者，保证只播一首。
+     * 音轨枚举。单曲模式：只有「无音乐」与「战斗音乐」两种状态。
+     *
+     * <p>Boss 的所有阶段（遭遇 / 敌对 / 终结技 / 死亡尾段）共用同一首曲子，
+     * 由曲目本身的分段编排覆盖情绪起伏，不再按阶段切歌。
+     * 这样避免了频繁切歌造成的听感断裂，也简化了资源管理。
      */
     public enum Track {
         /** 无音乐（无存活 Boss，或玩家不在范围内）。 */
         IDLE,
-        /** Boss 存在且在范围内：压迫感铺垫。 */
-        ENCOUNTER,
-        /** 敌对期：主战斗曲。 */
-        BATTLE,
-        /** 终结技释放中：高潮段。 */
-        ULTIMATE,
-        /** 死亡尾段：终曲。 */
-        DEATH_TAIL
+        /** Boss 存在且在范围内：战斗音乐。 */
+        BATTLE
     }
 
     private static Track current = Track.IDLE;
@@ -200,17 +197,14 @@ public final class FinaleMusicState {
         deliveredTo.keySet().removeIf(id -> server.getPlayerList().getPlayer(id) == null);
     }
 
-    /** 判定单个 Boss 的阶段。优先级由枚举声明顺序保证。 */
+    /**
+     * 判定单个 Boss 的音乐状态。
+     *
+     * <p>单曲模式下不再区分阶段：只要 Boss 存活且区块加载，就播战斗音乐。
+     * 进入死亡尾段也不切歌——曲子继续播放至自然结束，Boss 移除时整体停止。
+     */
     private static Track trackFor(FinaleEndsustainEntity boss) {
-        if (boss.isCombatDeathTailStarted()) return Track.DEATH_TAIL;
-        // 终结技区间：STATE_ULT_RAISE..STATE_ULT_SHEATHE（见 FinaleEndsustainEntity 的攻击状态机）
-        int state = boss.getAttackState();
-        if (state >= FinaleEndsustainEntity.STATE_ULT_RAISE
-                && state <= FinaleEndsustainEntity.STATE_ULT_SHEATHE) {
-            return Track.ULTIMATE;
-        }
-        if (boss.getSocialPhase() == FinaleEndsustainEntity.PHASE_HOSTILE) return Track.BATTLE;
-        return Track.ENCOUNTER;
+        return Track.BATTLE;
     }
 
     /**

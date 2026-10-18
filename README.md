@@ -61,22 +61,26 @@ Iron's Spellbooks、Yes Steve Model、Goety、Goety Revelation 提供兼容。
 
 ## 战斗音乐
 
-四音轨对应 Boss 阶段（遭遇 / 战斗 / 终结技 / 死亡尾段）。
+单曲模式：Boss 存在期间播放同一首战斗音乐，覆盖所有阶段
+（遭遇 / 敌对 / 终结技 / 死亡尾段）。曲目内部的分段编排负责情绪起伏，
+避免频繁切歌造成的听感断裂。
 
-**音频文件不入库**（第三方版权素材）。需要自行放置 `.ogg` 到：
+**音频文件不入库**（体积与版权考虑）。需要自行放置 `.ogg` 到：
 
 ```
-src/main/resources/assets/endsustain/sounds/music/
+src/main/resources/assets/endsustain/sounds/music/finale_battle.ogg
 ```
 
-| 文件名 | 触发场景 |
+| 要求 | 值 |
 |---|---|
-| `finale_encounter.ogg` | Boss 刚出现 |
-| `finale_battle.ogg` | 敌对期（循环） |
-| `finale_ultimate.ogg` | 终结技释放 |
-| `finale_death_tail.ogg` | 死亡尾段 |
+| 格式 | OGG Vorbis |
+| 采样率 | 48 kHz 或 44.1 kHz |
+| 声道 | 立体声 |
+| 建议时长 | 3 分钟左右（循环播放） |
 
 文件缺失时静默跳过，不影响运行。
+
+歌曲结束后自动循环；Boss 消失时停止。
 
 ## 构建
 
