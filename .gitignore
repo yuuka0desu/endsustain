@@ -2,6 +2,9 @@
 .narrafork/
 build/
 run/
+# 本地 Forge 验收服（含 RCON 凭据、模组及存档）和运行日志
+/forge-server-*/
+/logs/
 .idea/
 .vscode/
 *.iml

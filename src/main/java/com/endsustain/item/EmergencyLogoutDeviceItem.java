@@ -33,12 +33,13 @@ public class EmergencyLogoutDeviceItem extends Item {
 
         AABB area = player.getBoundingBox().inflate(CLEAR_RADIUS);
         List<FinaleEndsustainEntity> bosses = server.getEntitiesOfClass(FinaleEndsustainEntity.class, area, FinaleEndsustainEntity::isAlive);
+        int dismissed = 0;
         for (FinaleEndsustainEntity boss : bosses) {
-            boss.discard();
+            if (boss.dismissWithDevice(player, hand)) dismissed++;
         }
 
         player.getCooldowns().addCooldown(this, 20);
-        player.sendSystemMessage(Component.literal("起爆器已令附近的蘸酱无心战斗：" + bosses.size() + " 个"));
+        player.sendSystemMessage(Component.literal("起爆器已令附近的蘸酱无心战斗：" + dismissed + " 个"));
         return InteractionResultHolder.sidedSuccess(stack, false);
     }
 

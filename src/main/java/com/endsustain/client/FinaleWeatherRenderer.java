@@ -32,7 +32,8 @@ public final class FinaleWeatherRenderer {
         int centerY = Mth.floor(cameraY);
         int centerZ = Mth.floor(cameraZ);
         // 正向雨：纹理从天空向地面滚动，速度接近原版降雨。
-        float scroll = ((minecraft.level.getGameTime() + partialTick) * 0.035F) % 1.0F;
+        float scroll = (float)(-FinalePresenceEffects.visualTime(partialTick) * .035 % 1);
+        var column = new net.minecraft.core.BlockPos.MutableBlockPos();
 
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
@@ -57,7 +58,9 @@ public final class FinaleWeatherRenderer {
                         int dx = x - centerX;
                         int dz = z - centerZ;
                         int distanceSq = dx * dx + dz * dz;
-                        if (distanceSq > radius * radius) continue;
+                        if (distanceSq < 3 || distanceSq > radius * radius) continue;
+                        column.set(x,centerY,z);
+                        if (!minecraft.level.hasChunkAt(column) || !minecraft.level.canSeeSky(column)) continue;
                         // 采用棋盘式稀疏采样，密度约为当前实现的一半，接近原版雨幕观感。
                         if (((x * 31 + z * 17) & 1) != 0) continue;
 
@@ -66,10 +69,11 @@ public final class FinaleWeatherRenderer {
                         double sideZ = dx / length * 0.48D;
                         double rx = x + 0.5D - cameraX;
                         double rz = z + 0.5D - cameraZ;
-                        double minY = centerY - 8.0D - cameraY;
+                        double minY = Math.max(centerY-8,minecraft.level.getHeight(
+                                net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING,x,z))-cameraY;
                         double maxY = centerY + 8.0D - cameraY;
                         double distance = Math.sqrt(distanceSq) / radius;
-                        int alpha = (int) (Mth.clamp((1.0D - distance * 0.72D) * 0.62D, 0.10D, 0.62D) * 255.0D);
+                        int alpha = (int)(94 * (1-distance*distance) * Math.min(1,(length-1)/2));
                         float v0 = scroll + ((x * 13 + z * 29) & 15) / 16.0F;
                         float v1 = v0 + 1.75F;
 

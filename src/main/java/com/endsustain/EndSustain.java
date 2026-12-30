@@ -30,6 +30,7 @@ public class EndSustain {
         ModItems.register(modBus);
         ModEntities.register(modBus);
         ModEffects.register(modBus);
+        com.endsustain.registry.ModSounds.register(modBus);
         com.endsustain.registry.ModCreativeTabs.register(modBus);
 
         // compat 延迟到 FMLCommonSetupEvent 初始化，见 ModBusEvents

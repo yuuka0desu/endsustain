@@ -41,8 +41,11 @@ public final class FinalePathKeyHandler {
         @SubscribeEvent public static void tick(TickEvent.ClientTickEvent event) {
             if (event.phase != TickEvent.Phase.END) return;
             while (OPEN.consumeClick()) {
-                FinalePathClientState.openPending();
-                EndSustainNetwork.requestFinalePath();
+                var mc = net.minecraft.client.Minecraft.getInstance();
+                if (mc.screen == null && !com.endsustain.assistant.GuideService.worn(mc.player).isEmpty()) {
+                    FinalePathClientState.openPending();
+                    EndSustainNetwork.requestFinalePath();
+                }
             }
             while (TIDAL_TENTACLE_TOGGLE.consumeClick()) EndSustainNetwork.toggleTidalTentacles();
             for (int i = 0; i < SKILLS.length; i++) while (SKILLS[i].consumeClick()) EndSustainNetwork.triggerFinaleSkill(i);

@@ -5,6 +5,8 @@ import com.endsustain.client.renderer.EndsustainBladeRenderer;
 import com.endsustain.client.renderer.FinaleRenderer;
 import com.endsustain.client.renderer.SmallZhanjiangCompanionRenderer;
 import com.endsustain.entity.ModEntities;
+import com.endsustain.item.ModItems;
+import net.minecraft.client.renderer.item.ItemProperties;
 import net.minecraft.client.renderer.entity.PigRenderer;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -27,6 +29,7 @@ public class ClientSetup {
         event.registerEntityRenderer(ModEntities.SMALL_ZHANJIANG_COMPANION.get(), SmallZhanjiangCompanionRenderer::new);
         event.registerEntityRenderer(ModEntities.QUN_U.get(), ctx -> new PigRenderer(ctx));
         event.registerEntityRenderer(ModEntities.ENDSUSTAIN_BLADE_ENTITY.get(), EndsustainBladeRenderer::new);
+        event.registerEntityRenderer(ModEntities.ENDSUSTAIN_BLADE_DAMAGE_CARRIER.get(), NoopRenderer::new);
         event.registerEntityRenderer(ModEntities.ILUSI_ATE_PROJECTILE.get(), NoopRenderer::new);
         event.registerEntityRenderer(ModEntities.ILUSI_HOMING_TRIDENT.get(), NoopRenderer::new);
         event.registerEntityRenderer(ModEntities.SPELL_PROJECTILE.get(), NoopRenderer::new);
@@ -35,6 +38,10 @@ public class ClientSetup {
 
     @SubscribeEvent
     public static void onClientSetup(FMLClientSetupEvent event) {
+        // THROW_SPEAR turns the arm through 180 degrees. Counter it only on the held blade.
+        event.enqueueWork(() -> ItemProperties.register(ModItems.ENDSUSTAIN_BLADE.get(),
+                new ResourceLocation(EndSustain.MOD_ID, "throwing"),
+                (stack, level, holder, seed) -> holder != null && holder.getUseItem() == stack ? 1F : 0F));
         EndSustain.LOGGER.info("[终焉维系] 客户端渲染初始化完成");
     }
 

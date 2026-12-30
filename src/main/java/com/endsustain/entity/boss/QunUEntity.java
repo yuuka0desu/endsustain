@@ -69,7 +69,8 @@ public class QunUEntity extends Pig {
         if (distanceToSqr(target) <= 2.25D && attackCooldown <= 0) {
             setDeltaMovement(getDeltaMovement().add(0.0D, 0.45D, 0.0D));
             hurtMarked = true;
-            target.hurt(damageSources().fellOutOfWorld(), 20.0F);
+            // Retain the actual attacker so only the boss's bound summons inherit its damage rules.
+            target.hurt(ownerBoss == null ? damageSources().fellOutOfWorld() : damageSources().mobAttack(this), 20.0F);
             attackCooldown = 30;
         }
     }

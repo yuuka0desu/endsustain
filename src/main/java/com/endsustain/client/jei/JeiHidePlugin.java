@@ -19,8 +19,29 @@ public class JeiHidePlugin implements IModPlugin {
         return new ResourceLocation(EndSustain.MOD_ID, "hide_void_breaker");
     }
 
+    private final GuideRecipeButtons selectors = new GuideRecipeButtons();
+
+    @Override public void registerGuiHandlers(mezz.jei.api.registration.IGuiHandlerRegistration registration) {
+        registration.addGlobalGuiHandler(selectors);
+    }
+
+    @Override public void onRuntimeUnavailable() {
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.unregister(selectors);
+        selectors.clear();
+        com.endsustain.client.screen.GuideScreen.setPicker(null);
+    }
+
     @Override
     public void onRuntimeAvailable(IJeiRuntime jeiRuntime) {
+        selectors.bind(jeiRuntime.getRecipesGui());
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.register(selectors);
+        com.endsustain.client.screen.GuideScreen.setPicker(() -> {
+            var list = jeiRuntime.getIngredientListOverlay().getIngredientUnderMouse();
+            var bookmark = jeiRuntime.getBookmarkOverlay().getIngredientUnderMouse();
+            return list.or(() -> bookmark).flatMap(i -> i.getItemStack())
+                    .or(() -> jeiRuntime.getRecipesGui().getIngredientUnderMouse(VanillaTypes.ITEM_STACK))
+                    .orElse(ItemStack.EMPTY);
+        });
         jeiRuntime.getIngredientManager().removeIngredientsAtRuntime(
                 VanillaTypes.ITEM_STACK,
                 List.of(new ItemStack(ModItems.NULL_VOID_BLADE.get())));

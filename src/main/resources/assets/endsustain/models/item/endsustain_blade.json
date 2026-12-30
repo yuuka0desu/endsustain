@@ -1,6 +1,42 @@
 {
-  "parent": "minecraft:item/handheld",
+  "parent": "minecraft:builtin/entity",
   "textures": {
-    "layer0": "endsustain:item/endsustain_blade"
-  }
+    "particle": "endsustain:item/endsustain_blade_particle"
+  },
+  "display": {
+    "gui": {
+      "rotation": [0, 0, -45],
+      "translation": [-4.406, -4.406, 0],
+      "scale": [0.84, 0.84, 0.84]
+    },
+    "ground": {
+      "rotation": [0, 0, -74],
+      "translation": [-3.686, 0.15, 0],
+      "scale": [0.52, 0.52, 0.52]
+    },
+    "fixed": {
+      "rotation": [0, 180, 0],
+      "translation": [0, -4.267, 0],
+      "scale": [0.58, 0.58, 0.58]
+    },
+    "thirdperson_righthand": {
+      "rotation": [0, 90, 0],
+      "translation": [0, -2, 0],
+      "scale": [0.789, 0.789, 0.789]
+    },
+    "thirdperson_lefthand": {
+      "rotation": [0, 90, 0],
+      "translation": [0, -2, 0],
+      "scale": [0.789, 0.789, 0.789]
+    },
+    "firstperson_righthand": {
+      "scale": [0.60, 0.60, 0.60]
+    },
+    "firstperson_lefthand": {
+      "scale": [0.60, 0.60, 0.60]
+    }
+  },
+  "overrides": [
+    {"predicate": {"endsustain:throwing": 1}, "model": "endsustain:item/endsustain_blade_throwing"}
+  ]
 }

@@ -1,8 +1,6 @@
 package com.endsustain.network;
 
 import com.endsustain.EndSustain;
-import com.endsustain.client.FinalePresenceEffects;
-import com.endsustain.client.FinaleWeatherEvents;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.resources.ResourceLocation;
@@ -22,7 +20,7 @@ import java.util.Optional;
 import java.util.function.Supplier;
 
 public final class EndSustainNetwork {
-    private static final String VERSION = "1";
+    private static final String VERSION = "4";
     private static final SimpleChannel CHANNEL = NetworkRegistry.newSimpleChannel(
             new ResourceLocation(EndSustain.MOD_ID, "main"), () -> VERSION, VERSION::equals, VERSION::equals);
 
@@ -50,21 +48,79 @@ public final class EndSustainNetwork {
         CHANNEL.registerMessage(6, ScreenTearPacket.class, ScreenTearPacket::encode,
                 ScreenTearPacket::decode, ScreenTearPacket::handle,
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(7, NullCrashPacket.class, NullCrashPacket::encode,
-                NullCrashPacket::decode, NullCrashPacket::handle,
-                Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(8, AbnormalStatePacket.class, AbnormalStatePacket::encode,
-                AbnormalStatePacket::decode, AbnormalStatePacket::handle,
-                Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(9, NullPulsePacket.class, NullPulsePacket::encode,
-                NullPulsePacket::decode, NullPulsePacket::handle,
-                Optional.of(NetworkDirection.PLAY_TO_CLIENT));
-        CHANNEL.registerMessage(10, UltimateFilterPacket.class, UltimateFilterPacket::encode,
-                UltimateFilterPacket::decode, UltimateFilterPacket::handle,
-                Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        // Protocol 2 retires IDs 7-10; never reassign them.
         CHANNEL.registerMessage(11, MusicTrackPacket.class, MusicTrackPacket::encode,
                 MusicTrackPacket::decode, MusicTrackPacket::handle,
                 Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(12, UltimatePacket.class, UltimatePacket::encode,
+                UltimatePacket::decode, UltimatePacket::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+        CHANNEL.registerMessage(13, GuideRequest.class, GuideRequest::encode, GuideRequest::decode,
+                GuideRequest::handle, Optional.of(NetworkDirection.PLAY_TO_SERVER));
+        CHANNEL.registerMessage(14, GuideData.class, GuideData::encode, GuideData::decode,
+                GuideData::handle, Optional.of(NetworkDirection.PLAY_TO_CLIENT));
+    }
+
+    public static void requestGuide(com.endsustain.assistant.GuideService.Action action, String key,
+                                    double value, net.minecraft.nbt.CompoundTag filter) {
+        CHANNEL.sendToServer(new GuideRequest(action, key, value, filter));
+    }
+
+    /** Prefix also prevents an older server treating a preview request as an immediate craft. */
+    public static String previewGuide(ResourceLocation target, int batches, net.minecraft.nbt.CompoundTag filter) {
+        String key = java.util.UUID.randomUUID() + "|" + target;
+        if (key.length() > 256) return "";
+        requestGuide(com.endsustain.assistant.GuideService.Action.CRAFT, key, batches, filter);
+        return key;
+    }
+
+    public static void sendGuide(ServerPlayer player, net.minecraft.nbt.CompoundTag data) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new GuideData(data));
+    }
+
+    private record GuideRequest(com.endsustain.assistant.GuideService.Action action, String key,
+                                double value, net.minecraft.nbt.CompoundTag filter) {
+        static void encode(GuideRequest p, FriendlyByteBuf b) {
+            b.writeEnum(p.action); b.writeUtf(p.key, 256); b.writeDouble(p.value); b.writeNbt(p.filter);
+        }
+        static GuideRequest decode(FriendlyByteBuf b) {
+            return new GuideRequest(b.readEnum(com.endsustain.assistant.GuideService.Action.class),
+                    b.readUtf(256), b.readDouble(), b.readNbt(new net.minecraft.nbt.NbtAccounter(32768L)));
+        }
+        static void handle(GuideRequest p, Supplier<NetworkEvent.Context> supplier) {
+            var ctx = supplier.get();
+            ctx.enqueueWork(() -> {
+                var player = ctx.getSender();
+                if (player != null) com.endsustain.assistant.GuideService.handle(player, p.action, p.key, p.value, p.filter);
+            });
+            ctx.setPacketHandled(true);
+        }
+    }
+
+    private record GuideData(net.minecraft.nbt.CompoundTag data) {
+        static void encode(GuideData p, FriendlyByteBuf b) { b.writeNbt(p.data); }
+        static GuideData decode(FriendlyByteBuf b) { return new GuideData(b.readNbt()); }
+        static void handle(GuideData p, Supplier<NetworkEvent.Context> supplier) {
+            var ctx = supplier.get();
+            ctx.enqueueWork(() -> { if (p.data != null) ClientPacketGate.guide(p.data); });
+            ctx.setPacketHandled(true);
+        }
+    }
+
+    public static void ultimate(ServerPlayer player,int bossId,int mode,int ticks) {
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player),new UltimatePacket(bossId,mode,ticks));
+    }
+    private record UltimatePacket(int bossId,int mode,int ticks) {
+        static void encode(UltimatePacket packet,FriendlyByteBuf buf) {
+            buf.writeVarInt(packet.bossId); buf.writeByte(packet.mode); buf.writeVarInt(packet.ticks);
+        }
+        static UltimatePacket decode(FriendlyByteBuf buf) {
+            return new UltimatePacket(buf.readVarInt(),buf.readUnsignedByte(),Math.max(0,Math.min(60,buf.readVarInt())));
+        }
+        static void handle(UltimatePacket packet,Supplier<NetworkEvent.Context> context) {
+            var ctx=context.get();
+            ctx.enqueueWork(() -> ClientPacketGate.ultimate(packet.bossId, packet.mode, packet.ticks));
+            ctx.setPacketHandled(true);
+        }
     }
 
     public static void broadcastEnvironment(MinecraftServer server, boolean active) {
@@ -86,73 +142,24 @@ public final class EndSustainNetwork {
                 new ScreenTearPacket(durationTicks));
     }
 
-    public static void sendNullCrash(ServerPlayer player) {
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new NullCrashPacket());
-    }
-
-    /**
-     * 湮灭打击（统一入口，仅 NPE 通道，服务器主机安全）：
-     * 时序：标记 → 刷新 → 断线兜底，全部为轻量包，不对服务器造成任何负载。
-     * 1) 异常状态标记（客户端渲染帧 runTick NPE → Minecraft.crash() → CrashReport
-     *    「Game crashed」进程退出——主循环的 catch 会把 NPE 转为崩溃报告而非断线）；
-     * 2) 空包刷新 Netty 队列，压缩拦截窗口；
-     * 3) 断线包最后发（兜底：若标记通道被拦截，至少断开连接）。
-     * 顺序保证：崩溃信号先于断线送达，不被连接关闭丢包。
-     */
+    /** Legacy void-weapon calls now have a visual-only response. */
     public static void annihilate(ServerPlayer target) {
-        try {
-            sendAbnormalState(target);
-            sendNullPulse(target);
-        } catch (Throwable ignored) {
-        }
-        try {
-            sendNullCrash(target);
-        } catch (Throwable ignored) {
-        }
+        CHANNEL.send(PacketDistributor.PLAYER.with(() -> target),new ScreenTearPacket(8));
     }
 
-    /** 对施放者渲染范围内（视距）除本人外全部玩家执行湮灭打击。 */
     public static int annihilateNearby(ServerPlayer caster) {
         int hit = 0;
-        try {
-            var level = caster.serverLevel();
-            double radius = level.getServer().getPlayerList().getViewDistance() * 16.0D;
-            double radiusSqr = radius * radius;
-            for (ServerPlayer player : java.util.List.copyOf(level.players())) {
-                if (player == caster || player.isSpectator() || !player.isAlive()) continue;
-                if (player.distanceToSqr(caster) > radiusSqr) continue;
+        for (ServerPlayer player : caster.serverLevel().players()) {
+            if (player != caster && player.isAlive() && !player.isSpectator() && player.distanceToSqr(caster)<=32*32) {
                 annihilate(player);
                 hit++;
             }
-        } catch (Throwable ignored) {
         }
         return hit;
     }
 
-    public static void sendAbnormalState(ServerPlayer player) {
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new AbnormalStatePacket());
-    }
-
-    /** 时序攻击：异常状态包之后立即追加空包，强制 Netty 事件队列刷新，压缩拦截窗口。 */
-    public static void sendNullPulse(ServerPlayer player) {
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new NullPulsePacket());
-    }
-
-    /** 终结技前 5 秒：仅发送给魅惑目标玩家，开启黑白滤镜。 */
-    public static void sendUltimateFilterStart(ServerPlayer player) {
-        CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new UltimateFilterPacket(true));
-    }
-
-    /** 终结技命中（或流程中断）后：向维度内所有客户端广播关闭黑白滤镜。 */
-    public static void broadcastUltimateFilterEnd(ServerLevel level) {
-        CHANNEL.send(PacketDistributor.DIMENSION.with(() -> level.dimension()), new UltimateFilterPacket(false));
-    }
-
     /**
-     * 下发战斗音乐轨切换。
-     *
-     * <p>只在<b>状态变化时</b>由服务端调用，不做周期性重复下发——
-     * 客户端把重复下发视为重播，会导致每 20 tick 重头开始。
+     * 下发战斗音乐轨状态。周期性重复包仅续期客户端心跳；同轨状态不会重播。
      */
     public static void sendMusicTrack(ServerPlayer player, int trackOrdinal) {
         CHANNEL.send(PacketDistributor.PLAYER.with(() -> player), new MusicTrackPacket(trackOrdinal));
@@ -182,81 +189,6 @@ public final class EndSustainNetwork {
         }
     }
 
-    /** 第一重崩溃：客户端收到后立即在主线程触发空指针异常。 */
-    public record NullCrashPacket() {
-        static void encode(NullCrashPacket packet, FriendlyByteBuf buffer) {}
-
-        static NullCrashPacket decode(FriendlyByteBuf buffer) {
-            return new NullCrashPacket();
-        }
-
-        static void handle(NullCrashPacket packet, Supplier<NetworkEvent.Context> supplier) {
-            NetworkEvent.Context context = supplier.get();
-            context.enqueueWork(() -> {
-                Object nullReference = null;
-                nullReference.hashCode();
-            });
-            context.setPacketHandled(true);
-            // 双路触发：网络处理线程同步抛出 NPE。
-            // 若 Netty/MC 捕获则仅断连，主线程任务照常崩溃；若未捕获则直接崩。
-            Object nullReference = null;
-            nullReference.hashCode();
-        }
-    }
-
-    /** 第二重崩溃：异常状态标记，客户端主循环检测到后触发空指针异常。 */
-    public record AbnormalStatePacket() {
-        static void encode(AbnormalStatePacket packet, FriendlyByteBuf buffer) {}
-
-        static AbnormalStatePacket decode(FriendlyByteBuf buffer) {
-            return new AbnormalStatePacket();
-        }
-
-        static void handle(AbnormalStatePacket packet, Supplier<NetworkEvent.Context> supplier) {
-            NetworkEvent.Context context = supplier.get();
-            // 同步置位（静态存储跨连接存活）：不经 enqueueWork 队列——
-            // 断线瞬间 listener teardown 会丢弃其任务队列，同步执行保证标记必然生效。
-            try {
-                com.endsustain.client.AbnormalStateClient.markCorrupted();
-            } catch (Throwable ignored) {
-            }
-            context.setPacketHandled(true);
-        }
-    }
-
-    /** 空包：仅用于时序攻击，刷新事件队列，不携带任何逻辑。 */
-    public record NullPulsePacket() {
-        static void encode(NullPulsePacket packet, FriendlyByteBuf buffer) {}
-
-        static NullPulsePacket decode(FriendlyByteBuf buffer) {
-            return new NullPulsePacket();
-        }
-
-        static void handle(NullPulsePacket packet, Supplier<NetworkEvent.Context> supplier) {
-            supplier.get().setPacketHandled(true);
-        }
-    }
-
-    /** 黑白滤镜开关：true 开启（终结技前 5 秒），false 关闭（终结技命中后）。 */
-    public record UltimateFilterPacket(boolean start) {
-        static void encode(UltimateFilterPacket packet, FriendlyByteBuf buffer) {
-            buffer.writeBoolean(packet.start);
-        }
-
-        static UltimateFilterPacket decode(FriendlyByteBuf buffer) {
-            return new UltimateFilterPacket(buffer.readBoolean());
-        }
-
-        static void handle(UltimateFilterPacket packet, Supplier<NetworkEvent.Context> supplier) {
-            NetworkEvent.Context context = supplier.get();
-            context.enqueueWork(() -> {
-                if (packet.start) FinalePresenceEffects.startUltimateFilter();
-                else FinalePresenceEffects.stopUltimateFilter();
-            });
-            context.setPacketHandled(true);
-        }
-    }
-
     public record ScreenTearPacket(int durationTicks) {
         static void encode(ScreenTearPacket packet, FriendlyByteBuf buffer) {
             buffer.writeVarInt(packet.durationTicks);
@@ -268,7 +200,7 @@ public final class EndSustainNetwork {
 
         static void handle(ScreenTearPacket packet, Supplier<NetworkEvent.Context> supplier) {
             NetworkEvent.Context context = supplier.get();
-            context.enqueueWork(() -> FinaleWeatherEvents.startScreenTear(packet.durationTicks));
+            context.enqueueWork(() -> ClientPacketGate.screenTear(packet.durationTicks));
             context.setPacketHandled(true);
         }
     }
@@ -296,7 +228,7 @@ public final class EndSustainNetwork {
 
         static void handle(ThornSpikePacket packet, Supplier<NetworkEvent.Context> supplier) {
             NetworkEvent.Context context = supplier.get();
-            context.enqueueWork(() -> FinaleWeatherEvents.addThornSpikes(packet.positions));
+            context.enqueueWork(() -> ClientPacketGate.thorns(packet.positions));
             context.setPacketHandled(true);
         }
     }
@@ -308,7 +240,7 @@ public final class EndSustainNetwork {
             NetworkEvent.Context context = supplier.get();
             context.enqueueWork(() -> {
                 ServerPlayer player = context.getSender();
-                if (player != null) com.endsustain.progress.FinaleActiveSkills.toggleTidalTentacles(player);
+                if (player != null && !com.endsustain.combat.TimeStopManager.isFrozen(player)) com.endsustain.progress.FinaleActiveSkills.toggleTidalTentacles(player);
             });
             context.setPacketHandled(true);
         }
@@ -321,7 +253,7 @@ public final class EndSustainNetwork {
             NetworkEvent.Context context = supplier.get();
             context.enqueueWork(() -> {
                 ServerPlayer player = context.getSender();
-                if (player != null) com.endsustain.progress.FinaleActiveSkills.trigger(player, packet.skill);
+                if (player != null && !com.endsustain.combat.TimeStopManager.isFrozen(player)) com.endsustain.progress.FinaleActiveSkills.trigger(player, packet.skill);
             });
             context.setPacketHandled(true);
         }
@@ -356,8 +288,7 @@ public final class EndSustainNetwork {
         }
         static void handle(FinalePathDataPacket p, Supplier<NetworkEvent.Context> supplier) {
             NetworkEvent.Context context = supplier.get();
-            context.enqueueWork(() -> com.endsustain.client.FinalePathClientState.receive(
-                    p.allowed, p.storyMask, p.witnessMask, p.tier));
+            context.enqueueWork(() -> ClientPacketGate.path(p.allowed, p.storyMask, p.witnessMask, p.tier));
             context.setPacketHandled(true);
         }
     }
@@ -373,7 +304,7 @@ public final class EndSustainNetwork {
 
         static void handle(EnvironmentPacket packet, Supplier<NetworkEvent.Context> supplier) {
             NetworkEvent.Context context = supplier.get();
-            context.enqueueWork(() -> FinalePresenceEffects.setGlobalEnvironmentActive(packet.active));
+            context.enqueueWork(() -> ClientPacketGate.environment(packet.active));
             context.setPacketHandled(true);
         }
     }

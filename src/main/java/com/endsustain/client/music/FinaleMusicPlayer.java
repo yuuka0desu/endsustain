@@ -2,6 +2,7 @@ package com.endsustain.client.music;
 
 import com.endsustain.EndSustain;
 import com.endsustain.config.EndSustainConfig;
+import com.endsustain.registry.ModSounds;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.resources.ResourceLocation;
@@ -10,7 +11,6 @@ import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
-import net.minecraftforge.registries.ForgeRegistries;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -177,8 +177,7 @@ public final class FinaleMusicPlayer {
         ResourceLocation soundId = TRACK_SOUNDS[ordinal];
         if (soundId == null || !soundAvailable(soundId)) return null;
 
-        SoundEvent soundEvent = ForgeRegistries.SOUND_EVENTS.getValue(soundId);
-        if (soundEvent == null) return null;
+        SoundEvent soundEvent = ModSounds.FINALE_BATTLE.get();
 
         int fadeTicks = EndSustainConfig.FINALE_MUSIC_FADE_TICKS.get();
         FinaleMusicSoundInstance created =

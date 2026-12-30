@@ -42,13 +42,15 @@ import java.util.UUID;
  *
  * <h2>受众跟踪</h2>
  * 记录每个玩家当前已下发的音轨序号（{@link #deliveredTo}），
- * 玩家进入范围时补发、离开范围时下发 IDLE。避免每 tick 重复下发导致客户端重播。
+ * 玩家进入范围时补发、离开范围时下发 IDLE，并以幂等心跳续期客户端状态。
  */
 @Mod.EventBusSubscriber(modid = EndSustain.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE)
 public final class FinaleMusicState {
 
     /** 常规评估间隔（tick）。实体进出由 {@link EntityJoinLevelEvent} 与逐 tick 受众检查补充。 */
     private static final int EVAL_INTERVAL = 20;
+    /** 重发幂等音轨状态，续期客户端失联保护而不重播音乐。 */
+    private static final int HEARTBEAT_INTERVAL = 100;
 
     /**
      * 音轨枚举。单曲模式：只有「无音乐」与「战斗音乐」两种状态。
@@ -166,6 +168,7 @@ public final class FinaleMusicState {
         }
 
         boolean trackChanged = best != current;
+        boolean heartbeatDue = server.getTickCount() % HEARTBEAT_INTERVAL == 0;
         if (trackChanged) {
             EndSustain.LOGGER.debug("[终焉音乐] 音轨切换：{} → {}", current, best);
             current = best;
@@ -187,7 +190,7 @@ public final class FinaleMusicState {
                 continue;
             }
 
-            if (trackChanged || sent == null || sent != best.ordinal()) {
+            if (trackChanged || sent == null || sent != best.ordinal() || heartbeatDue) {
                 deliveredTo.put(id, best.ordinal());
                 EndSustainNetwork.sendMusicTrack(player, best.ordinal());
             }

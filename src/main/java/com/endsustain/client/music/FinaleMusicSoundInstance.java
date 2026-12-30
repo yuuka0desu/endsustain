@@ -61,6 +61,16 @@ public class FinaleMusicSoundInstance extends AbstractSoundInstance implements T
         this.volume = scale * (float) (double) EndSustainConfig.FINALE_MUSIC_VOLUME.get();
     }
 
+    /**
+     * 淡入从 0 音量起步，但 {@code SoundEngine.play} 会直接跳过音量为 0 且不允许静音起步的声音，
+     * 这样实例永远不会进入 tickingSounds，淡入也就不会发生。允许静音起步后引擎会照常创建通道，
+     * 并在随后的 tick 中以 {@link #getVolume()} 的更新值推进淡入。
+     */
+    @Override
+    public boolean canStartSilent() {
+        return true;
+    }
+
     /** 开始淡出。淡出至 0 后 {@link #isStopped()} 返回 true。 */
     public void beginFadeOut() {
         this.fadingOut = true;

@@ -89,7 +89,7 @@ description='''${mod_description}'''
     ordering="AFTER"
     side="BOTH"
 
-# ---- 共享库（仅加载静态模型） ----
+# ---- 共享库（模型和动画） ----
 [[dependencies.${mod_id}]]
     modId="geckolib"
     mandatory=true

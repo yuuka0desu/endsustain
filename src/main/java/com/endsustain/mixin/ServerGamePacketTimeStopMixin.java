@@ -23,9 +23,24 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ServerGamePacketTimeStopMixin {
     @Shadow public net.minecraft.server.level.ServerPlayer player;
 
+    @Inject(method = {"handleAnimate", "handlePlayerCommand", "handlePlayerAbilities", "handlePaddleBoat"},
+            at = @At("HEAD"), cancellable = true)
+    private void endsustain$blockExtraInput(CallbackInfo ci) {
+        if (TimeStopManager.isFrozen(player)) ci.cancel();
+    }
+
     @Inject(method = "handleMovePlayer", at = @At("HEAD"), cancellable = true)
     private void endsustain$blockMove(ServerboundMovePlayerPacket packet, CallbackInfo ci) {
-        if (TimeStopManager.isFrozen(player)) ci.cancel();
+        if (TimeStopManager.isFrozen(player)) { ci.cancel(); return; }
+        // Only act after the packet has been handed to the server thread. Reject a jump start,
+        // not normal walking up steps, falling, knockback, or a jump already in progress.
+        if (player.serverLevel().getServer().isSameThread() && player.onGround() && !packet.isOnGround()
+                && packet.getY(player.getY())>player.getY()+1.e-5 && player.getDeltaMovement().y<=0
+                && !player.isPassenger() && !player.isInWater() && !player.onClimbable()
+                && com.endsustain.entity.boss.FinaleJumpLock.active(player)) {
+            player.connection.teleport(player.getX(),player.getY(),player.getZ(),player.getYRot(),player.getXRot());
+            ci.cancel();
+        }
     }
 
     @Inject(method = "handleMoveVehicle", at = @At("HEAD"), cancellable = true)

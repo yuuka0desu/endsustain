@@ -1,5 +1,12 @@
 pluginManagement {
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == 'net.minecraftforge.gradle') useModule("net.minecraftforge.gradle:ForgeGradle:${requested.version}")
+            if (requested.id.id == 'org.spongepowered.mixin') useModule("org.spongepowered:mixingradle:${requested.version}")
+        }
+    }
     repositories {
+        mavenCentral()
         gradlePluginPortal()
         maven { url = 'https://maven.minecraftforge.net/' }
         maven { url = 'https://maven.parchmentmc.org' }

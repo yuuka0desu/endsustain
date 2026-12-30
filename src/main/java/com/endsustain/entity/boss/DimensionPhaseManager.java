@@ -44,45 +44,34 @@ public final class DimensionPhaseManager {
         PENDING.clear();
     }
 
+    static void forget(FinaleEndsustainEntity boss) { PENDING.remove(boss.getUUID()); }
+
     static boolean tick(FinaleEndsustainEntity boss) {
         if (!(boss.level() instanceof ServerLevel source)) return false;
         PendingTransfer pending = PENDING.get(boss.getUUID());
         if (pending != null) {
             boss.getNavigation().stop();
-            net.minecraft.world.phys.Vec3 doorway = net.minecraft.world.phys.Vec3.atCenterOf(pending.entrance);
-            boss.setDeltaMovement(doorway.subtract(boss.position()).scale(0.22D));
-            boss.hurtMarked = true;
-            pending.ticks++;
-            if (pending.ticks >= 20) {
-                PENDING.remove(boss.getUUID());
-                ServerLevel destination = source.getServer().getLevel(pending.dimension);
-                if (destination != null) {
-                    destination.getChunkAt(pending.position);
-                    boolean moved = boss.teleportTo(destination,
-                            pending.position.getX() + 0.5D,
-                            pending.position.getY() + 0.1D,
-                            pending.position.getZ() + 0.5D,
-                            Set.of(), boss.getYRot(), boss.getXRot());
-                    if (moved) {
-                        // 阶段血量钳制：传送到新维度后血量恢复到阶段起始线，
-                        // 避免末地残血直接满足下一阶段阈值导致瞬间连续转场。
-                        if (boss.getHealth() < pending.healthFloor) boss.setHealth(pending.healthFloor);
-                    } else if (!boss.isRemoved()) {
-                        Entity changed = boss.changeDimension(destination);
-                        if (changed != null) {
-                            changed.teleportTo(pending.position.getX() + 0.5D,
-                                    pending.position.getY() + 0.1D,
-                                    pending.position.getZ() + 0.5D);
-                            changed.getPersistentData().putBoolean("EndsustainDimensionTransition", false);
-                            if (changed instanceof LivingEntity living && living.getHealth() < pending.healthFloor) {
-                                living.setHealth(pending.healthFloor);
-                            }
-                        }
-                    }
-                    boss.getPersistentData().putBoolean("EndsustainDimensionTransition", false);
-                    EndSustain.LOGGER.info("[终焉维系] Boss 维度传送完成：目标维度={}，坐标={}，teleportTo={}",
-                            pending.dimension.location(), pending.position, moved);
-                }
+            boss.setDeltaMovement(net.minecraft.world.phys.Vec3.atCenterOf(pending.entrance).subtract(boss.position()).scale(.22));
+            boss.hurtMarked=true;
+            if (++pending.ticks<20) return true;
+            PENDING.remove(boss.getUUID());
+            boss.getPersistentData().remove("EndsustainDimensionTransition");
+            ServerLevel destination=source.getServer().getLevel(pending.dimension);
+            if (destination==null) return true;
+            destination.getChunkAt(pending.position);
+            boolean moved=boss.teleportTo(destination,pending.position.getX()+.5,pending.position.getY()+.1,
+                    pending.position.getZ()+.5,Set.of(),boss.getYRot(),boss.getXRot());
+            Entity arrived=destination.getEntity(boss.getUUID());
+            if (moved && arrived instanceof FinaleEndsustainEntity next) {
+                boolean nether=pending.dimension==Level.NETHER;
+                // The destination OPEN, not teleportTo's return value, commits the phase.
+                if (next.officialStage()!=(nether ? 1 : 2)) return true;
+                // The ledger already clamps the threshold hit. Never heal inside its 30-tick window.
+                next.enterHostileInternal();
+                next.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+                next.setCast(FinaleCast.IDLE);
+            } else {
+                EndSustain.LOGGER.warn("末影蘸酱转场失败：{}", pending.dimension.location());
             }
             return true;
         }
@@ -94,12 +83,9 @@ public final class DimensionPhaseManager {
             if (nether != null) {
                 BlockPos destination = new BlockPos(boss.blockPosition().getX(), 129, boss.blockPosition().getZ());
                 if (openPortalPair(boss, source, nether, destination)) {
-                    boss.getPersistentData().putBoolean(NETHER_STAGE, true);
                     boss.getPersistentData().putBoolean("EndsustainDimensionTransition", true);
-                    boss.setOfficialPhase(1);
                     PENDING.put(boss.getUUID(), new PendingTransfer(Level.NETHER, destination,
-                            boss.blockPosition().relative(boss.getDirection(), 2).above(),
-                            boss.getMaxHealth() * 0.66F));
+                            boss.blockPosition().relative(boss.getDirection(), 2).above()));
                     return true;
                 }
             }
@@ -112,12 +98,9 @@ public final class DimensionPhaseManager {
             if (overworld != null) {
                 BlockPos destination = locateSkyArena(overworld, boss.blockPosition());
                 if (openPortalPair(boss, source, overworld, destination)) {
-                    boss.getPersistentData().putBoolean(OVERWORLD_STAGE, true);
                     boss.getPersistentData().putBoolean("EndsustainDimensionTransition", true);
-                    boss.setOfficialPhase(2);
                     PENDING.put(boss.getUUID(), new PendingTransfer(Level.OVERWORLD, destination,
-                            boss.blockPosition().relative(boss.getDirection(), 2).above(),
-                            boss.getMaxHealth() * 0.33F));
+                            boss.blockPosition().relative(boss.getDirection(), 2).above()));
                     return true;
                 }
             }
@@ -235,16 +218,12 @@ public final class DimensionPhaseManager {
         private final ResourceKey<Level> dimension;
         private final BlockPos position;
         private final BlockPos entrance;
-        /** 传送完成后 Boss 血量不得低于该阶段起始线。 */
-        private final float healthFloor;
         private int ticks;
 
-        private PendingTransfer(ResourceKey<Level> dimension, BlockPos position,
-                                BlockPos entrance, float healthFloor) {
+        private PendingTransfer(ResourceKey<Level> dimension, BlockPos position, BlockPos entrance) {
             this.dimension = dimension;
             this.position = position;
             this.entrance = entrance;
-            this.healthFloor = healthFloor;
         }
     }
 }

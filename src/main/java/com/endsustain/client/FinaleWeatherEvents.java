@@ -74,16 +74,6 @@ public final class FinaleWeatherEvents {
         int height = graphics.guiHeight();
         int shade = Math.min(150, Math.round(150.0F * intensity));
         graphics.fill(0, 0, width, height, shade << 24 | 0x16001F);
-        for (int i = 0; i < 7; i++) {
-            int x = (int) ((i + 0.5D) * width / 7.0D + Math.sin(age * 0.9D + i) * 14.0D);
-            int tearWidth = 2 + (i % 3);
-            graphics.fill(x - tearWidth, 0, x + tearWidth, height, 0xCC6D13A8);
-            graphics.fill(x, 0, x + 1, height, 0xFFF2D7FF);
-        }
-        for (int i = 0; i < 5; i++) {
-            int y = (int) ((i + 1.0D) * height / 6.0D + Math.cos(age + i) * 8.0D);
-            graphics.fill(0, y, width, y + 1, 0x88470070);
-        }
     }
 
     private static void renderThornSpikes(RenderLevelStageEvent event) {

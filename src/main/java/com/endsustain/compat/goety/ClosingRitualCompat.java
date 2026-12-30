@@ -1,24 +1,39 @@
 package com.endsustain.compat.goety;
 
 import com.endsustain.EndSustain;
+import com.endsustain.entity.ModEntities;
+import com.endsustain.entity.boss.FinaleEndsustainEntity;
 import com.endsustain.item.ModItems;
+import com.endsustain.progress.FinaleMilestones;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.Ingredient;
+import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraftforge.common.util.RecipeMatcher;
 import net.minecraftforge.registries.ForgeRegistries;
 
 import javax.annotation.Nullable;
 import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
 
 public final class ClosingRitualCompat {
     public static final String RITUAL_NAME = "closing";
+    private static final ResourceLocation RECIPE = new ResourceLocation(EndSustain.MOD_ID, "summon_finale");
+    private static final ResourceLocation SUMMON = new ResourceLocation("goety", "summon");
     private static boolean registered;
 
     private ClosingRitualCompat() {}
@@ -50,20 +65,10 @@ public final class ClosingRitualCompat {
                             return altarPos != null && level != null && checkRequirements(level, altarPos, player);
                         }
                         if ("sendFinishRay".equals(name) || "onFinishRitual".equals(name)) {
-                            if (args != null && args.length >= 2 && args[0] instanceof Level level && args[1] instanceof BlockPos pos) {
-                                playFinishEffects(level, pos);
-                            }
-                            if ("onFinishRitual".equals(name) && args != null) {
-                                for (Object argument : args) {
-                                    if (argument instanceof Player player) {
-                                        if (player instanceof net.minecraft.server.level.ServerPlayer serverPlayer) {
-                                            com.endsustain.progress.FinaleMilestones.award(serverPlayer,
-                                                    com.endsustain.progress.FinaleMilestones.RITUAL_STARTED);
-                                        }
-                                        giveEmergencyLogoutDevice(player);
-                                        break;
-                                    }
-                                }
+                            if (args != null && args.length == 5 && args[0] instanceof ServerLevel level
+                                    && args[1] instanceof BlockPos pos && args[2] instanceof BlockEntity altar
+                                    && args[3] instanceof ServerPlayer caster && args[4] instanceof ItemStack activation) {
+                                prepareSummon(level, pos, altar, caster, activation);
                             }
                             return null;
                         }
@@ -90,6 +95,70 @@ public final class ClosingRitualCompat {
             EndSustain.LOGGER.info("[落幕终焉] 已注册 Goety 自定义仪式类型：落幕仪式");
         } catch (Throwable t) {
             EndSustain.LOGGER.error("[落幕终焉] 注册 Goety 落幕仪式失败: {}", t.toString());
+        }
+    }
+
+    // Both Goety 2.5.49.3 callbacks precede shrink(1) and EntityType.create. Neither is proof of a spawn.
+    private static void prepareSummon(ServerLevel level, BlockPos pos, BlockEntity altar, ServerPlayer caster,
+                                      ItemStack activation) {
+        if (level.dimension() != Level.END || !level.getServer().isSameThread() || level.getBlockEntity(pos) != altar
+                || activation.isEmpty() || activation.getCount() != 1) return;
+        ClosingRitualReceipts receipts = ClosingRitualReceipts.get(level.getServer());
+        if (receipts.awaiting(activation)) return;
+        try {
+            Class<?> type = altar.getClass();
+            if (!(type.getMethod("getCurrentRitualRecipe").invoke(altar) instanceof Recipe<?> recipe)
+                    || !RECIPE.equals(recipe.getId()) || !caster.getUUID().equals(type.getField("castingPlayerId").get(altar))
+                    || !(type.getField("consumedIngredients").get(altar) instanceof List<?> consumed)) return;
+            Class<?> recipeType = recipe.getClass();
+            if (!RITUAL_NAME.equals(recipeType.getMethod("getCraftType").invoke(recipe))
+                    || !SUMMON.equals(recipeType.getMethod("getRitualType").invoke(recipe))
+                    || recipeType.getMethod("getEntityToSummon").invoke(recipe) != ModEntities.FINALE.get()
+                    || !(recipeType.getMethod("getActivationItem").invoke(recipe) instanceof Ingredient input)
+                    || !input.test(activation)) return;
+
+            // Snapshot the actual extracted stacks (including damage, NBT and capabilities), not JEI examples.
+            List<ItemStack> offerings = new ArrayList<>();
+            for (Object value : consumed) {
+                if (!(value instanceof ItemStack stack) || stack.isEmpty() || stack.getCount() != 1) return;
+                offerings.add(stack);
+            }
+            if (offerings.isEmpty() || RecipeMatcher.findMatches(offerings, recipe.getIngredients()) == null) return;
+            ListTag items = new ListTag();
+            for (ItemStack stack : offerings) {
+                // Goety already drops reusable crafting tools at their pedestals.
+                if (stack.hasCraftingRemainingItem() && stack.getCraftingRemainingItem().is(stack.getItem())) continue;
+                items.add(stack.save(new CompoundTag()));
+            }
+            items.add(activation.save(new CompoundTag()));
+            receipts.expect(pos.immutable(), caster.getUUID(), activation, consumed, items);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            EndSustain.LOGGER.warn("无法核实落幕仪式的消耗物，不签发退款凭证：{}", pos, e);
+        }
+    }
+
+    static void confirmed(ServerLevel level, BlockPos pos, UUID caster, FinaleEndsustainEntity boss) {
+        // Legacy phase flag is output only; never read this or other entity tags for refunds.
+        boss.getPersistentData().putBoolean("EndsustainRitualFight", true);
+        playFinishEffects(level, pos);
+        ServerPlayer player = level.getServer().getPlayerList().getPlayer(caster);
+        if (player != null) {
+            FinaleMilestones.award(player, FinaleMilestones.RITUAL_STARTED);
+            giveEmergencyLogoutDevice(player);
+        }
+    }
+
+    /** Claim once, before permanent removal. True includes any balance held for the caster. */
+    public static boolean refund(FinaleEndsustainEntity boss) {
+        return boss.isAntiCheatExit() && boss.level() instanceof ServerLevel level && level.getServer().isSameThread()
+                && ClosingRitualReceipts.get(level.getServer()).refund(boss);
+    }
+
+    /** Revoke an unclaimed receipt, never an already committed delivery. Not for unloads or transfers. */
+    public static void forget(FinaleEndsustainEntity boss) {
+        if ((boss.isDeviceExit() || boss.isCombatDeathTailResolved())
+                && boss.level() instanceof ServerLevel level && level.getServer().isSameThread()) {
+            ClosingRitualReceipts.get(level.getServer()).forget(boss);
         }
     }
 

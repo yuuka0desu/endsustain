@@ -9,16 +9,23 @@
     "NaturalSpawnerMixin",
     "ServerChunkCacheMixin",
     "TidalHookEntityMixin",
+    "FinaleStarArrowMixin",
+    "FinaleAttributeGuardMixin",
+    "FinaleDamageSourceMixin",
+    "FinaleRemovalMixin",
+    "FinaleSpellDamageMixin",
+    "PlayerBladeDamageMixin",
     "LivingEntityTerminalStateMixin",
+    "ServerPlayerStarfallMixin",
     "SynchedEntityDataMixin",
     "ServerLevelTimeStopMixin",
-    "ServerGamePacketTimeStopMixin",
-    "EntityRemovalMixin"
+    "ServerGamePacketTimeStopMixin"
   ],
   "client": [
     "LightTextureMixin",
-    "AbnormalStateMixin",
-    "AbnormalStateReinforceMixin",
+    "FinaleKeyboardMixin",
+    "FinaleMouseMixin",
+    "FinaleClientStopMixin",
     "MusicSuppressionMixin"
   ],
   "injectors": {

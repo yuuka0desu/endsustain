@@ -8,12 +8,13 @@ import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.ItemRenderer;
 import net.minecraft.client.renderer.texture.OverlayTexture;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemDisplayContext;
+import net.minecraft.world.phys.Vec3;
 
 public class EndsustainBladeRenderer extends EntityRenderer<EndsustainBladeEntity> {
+    private static final float BOSS_SCALE = 1.8F * 16 / 36.5F;
     private final ItemRenderer itemRenderer;
 
     public EndsustainBladeRenderer(EntityRendererProvider.Context context) {
@@ -27,29 +28,20 @@ public class EndsustainBladeRenderer extends EntityRenderer<EndsustainBladeEntit
                        PoseStack poseStack, MultiBufferSource buffer, int packedLight) {
         poseStack.pushPose();
         try {
-            float yaw = Mth.lerp(partialTick, blade.yRotO, blade.getYRot());
-            float pitch = Mth.lerp(partialTick, blade.xRotO, blade.getXRot());
+            // Spawn velocity precedes the first rotateToMovement; use the last angles while stopped.
+            Vec3 v = blade.getDeltaMovement();
+            boolean moving = v.lengthSqr() > 1.0E-6;
+            float yaw = moving ? (float) Math.toDegrees(Math.atan2(v.x, v.z))
+                    : Mth.rotLerp(partialTick, blade.yRotO, blade.getYRot());
+            float pitch = moving ? (float) Math.toDegrees(Math.atan2(-v.y, v.horizontalDistance()))
+                    : Mth.lerp(partialTick, blade.xRotO, blade.getXRot());
 
-            // 与原版 ThrownTridentRenderer 相同：将实体局部长轴对准飞行向量。
-            poseStack.mulPose(Axis.YP.rotationDegrees(yaw - 90.0F));
-            poseStack.mulPose(Axis.ZP.rotationDegrees(pitch + 90.0F));
-
-            // 在原 45° 轴向校正基础上翻转 180°，确保刀尖朝向飞行方向、刀柄位于后方。
-            poseStack.mulPose(Axis.ZP.rotationDegrees(225.0F));
-            poseStack.scale(1.35F, 1.35F, 1.35F);
-
-            net.minecraft.world.item.ItemStack renderedStack = blade.getItem();
-            if (renderedStack == null) renderedStack = net.minecraft.world.item.ItemStack.EMPTY;
-            this.itemRenderer.renderStatic(
-                    renderedStack,
-                    ItemDisplayContext.GROUND,
-                    packedLight,
-                    OverlayTexture.NO_OVERLAY,
-                    poseStack,
-                    buffer,
-                    blade.level(),
-                    blade.getId()
-            );
+            // Match the release pose: local +Y points along v, origin is the grip, not the blade centre.
+            poseStack.mulPose(Axis.YP.rotationDegrees(180 + yaw));
+            poseStack.mulPose(Axis.XP.rotationDegrees(-90 - pitch));
+            poseStack.scale(BOSS_SCALE, BOSS_SCALE, BOSS_SCALE);
+            itemRenderer.renderStatic(blade.getItem(), ItemDisplayContext.NONE, packedLight,
+                    OverlayTexture.NO_OVERLAY, poseStack, buffer, blade.level(), blade.getId());
         } finally {
             poseStack.popPose();
         }
@@ -58,6 +50,6 @@ public class EndsustainBladeRenderer extends EntityRenderer<EndsustainBladeEntit
 
     @Override
     public ResourceLocation getTextureLocation(EndsustainBladeEntity entity) {
-        return TextureAtlas.LOCATION_BLOCKS;
+        return EndsustainBladeItemRenderer.SKIN;
     }
 }

@@ -1,8 +1,8 @@
 plugins {
     id 'eclipse'
     id 'idea'
-    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
-    id 'org.spongepowered.mixin' version '0.7-SNAPSHOT'
+    id 'net.minecraftforge.gradle' version '6.0.54'
+    id 'org.spongepowered.mixin' version '0.7.38'
 }
 
 version = mod_version
@@ -16,8 +16,6 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
-    // Agent 保险层类依赖 java.instrument 与 jdk.attach 模块
-    options.compilerArgs += ['--add-modules', 'java.instrument,jdk.attach']
 }
 
 mixin {
@@ -50,6 +48,111 @@ minecraft {
 }
 
 sourceSets.main.resources { srcDir 'src/generated/resources' }
+// The retired abnormal-state client is not part of the v2 protocol or the release jar.
+sourceSets.main.java.exclude 'com/endsustain/client/AbnormalStateClient.java', 'com/endsustain/mixin/AbnormalState*Mixin.java'
+
+// The server runs a pipe-only native ledger. Build it from the checked-in Go source,
+// not from a downloaded executable, and include neither launch scripts nor a network service.
+def guardDir = layout.buildDirectory.dir('generated/guard')
+def guardSources = fileTree('src/main/guard') { include '*.go'; exclude '*_test.go' }.files.toList().sort()
+def guardTests = fileTree('src/main/guard') { include '*_test.go' }.files.toList().sort()
+['windows', 'linux'].each { target ->
+    def binary = guardDir.map { it.file("com/endsustain/entity/boss/guard-${target}-amd64.bin") }
+    def compileGuard = tasks.register("buildGuard${target.capitalize()}", Exec) {
+        inputs.files(guardSources)
+        outputs.file(binary)
+        environment 'GOOS', target
+        environment 'GOARCH', 'amd64'
+        environment 'CGO_ENABLED', '0'
+        environment 'GOTOOLCHAIN', 'local'
+        environment 'GOPROXY', 'off'
+        doFirst { binary.get().asFile.parentFile.mkdirs() }
+        commandLine(['go', 'build', '-trimpath', '-buildvcs=false', '-o', binary.get().asFile] + guardSources)
+    }
+    tasks.named('processResources') { dependsOn compileGuard }
+}
+sourceSets.main.resources.srcDir guardDir
+
+tasks.register('checkGuard', Exec) {
+    workingDir 'src/main/guard'
+    environment 'GOTOOLCHAIN', 'local'
+    environment 'GOPROXY', 'off'
+    commandLine(['go', 'test', '-count=1'] + guardSources + guardTests)
+}
+tasks.register('checkGuardPipe', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.endsustain.entity.boss.FinaleLedgerTest'
+}
+tasks.named('check') { dependsOn 'checkGuard', 'checkGuardPipe' }
+
+tasks.register('checkFinale', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.endsustain.entity.boss.FinalePatternTest'
+}
+tasks.register('checkFinaleStarfall', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.output + sourceSets.test.compileClasspath
+    mainClass = 'com.endsustain.entity.boss.FinaleStarfallTest'
+}
+tasks.register('checkGuideAllocation', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.endsustain.assistant.GuideAllocationTest'
+}
+tasks.register('checkGuideCraftPlanner', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.endsustain.assistant.GuideCraftPlannerTest'
+}
+tasks.register('checkTerminalDeath', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.endsustain.combat.DeathProgressTest'
+}
+tasks.register('checkBladeDamagePolicy', JavaExec) {
+    dependsOn testClasses
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.endsustain.combat.BladeDamagePolicyTest'
+}
+tasks.named('check') { dependsOn 'checkFinale', 'checkFinaleStarfall', 'checkGuideAllocation', 'checkGuideCraftPlanner', 'checkTerminalDeath', 'checkBladeDamagePolicy' }
+
+def guideFoodTestClasspath = sourceSets.test.output + sourceSets.test.compileClasspath
+tasks.register('checkGuideFoodPolicy', JavaExec) {
+    dependsOn testClasses
+    classpath = guideFoodTestClasspath
+    mainClass = 'com.endsustain.assistant.GuideFoodPolicyTest'
+}
+
+tasks.register('checkGuideFoodSolCarrotAbsent', JavaExec) {
+    dependsOn testClasses
+    classpath = guideFoodTestClasspath
+    mainClass = 'com.endsustain.assistant.GuideFoodSolCarrotBridgeTest'
+    args 'absent'
+}
+
+def localSolCarrotJar = file('../endsustain-qa-030/pig-ledger-end-fe8431dba8-on/game/mods/solcarrot-1.20.1-1.15.1.jar')
+tasks.register('checkGuideFoodSolCarrotPresent', JavaExec) {
+    dependsOn testClasses
+    onlyIf { localSolCarrotJar.isFile() }
+    classpath = guideFoodTestClasspath + files(localSolCarrotJar)
+    mainClass = 'com.endsustain.assistant.GuideFoodSolCarrotBridgeTest'
+    args 'present'
+}
+
+tasks.named('check') {
+    dependsOn 'checkGuideFoodPolicy', 'checkGuideFoodSolCarrotAbsent', 'checkGuideFoodSolCarrotPresent'
+}
+
+def finaleHealthTestClasspath = sourceSets.test.output + sourceSets.test.compileClasspath
+tasks.register('checkFinaleHealthGuard', JavaExec) {
+    dependsOn testClasses
+    classpath = finaleHealthTestClasspath
+    mainClass = 'com.endsustain.entity.boss.FinaleHealthGuardTest'
+}
+tasks.named('check') { dependsOn 'checkFinaleHealthGuard' }
+
 
 repositories {
     mavenCentral()
@@ -65,9 +168,21 @@ dependencies {
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
     annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
 
-    // ---- GeckoLib (仅用于加载 Bedrock 静态模型，不做骨骼动画) ----
-    implementation fg.deobf('software.bernie.geckolib:geckolib-forge-1.20.1:4.4.9')
-    compileOnly fg.deobf('top.theillusivec4.curios:curios-forge:5.11.0+1.20.1:api')
+    // ---- GeckoLib：Boss、随从及玩偶模型和动画 ----
+    def mappedCache = new File(gradle.gradleUserHomeDir, 'caches/forge_gradle/deobf_dependencies')
+    def mappedSuffix = "_mapped_${mapping_channel}_${mapping_version}"
+    def gecko = new File(mappedCache, "software/bernie/geckolib/geckolib-forge-1.20.1/4.4.9${mappedSuffix}/geckolib-forge-1.20.1-4.4.9${mappedSuffix}.jar")
+    def curios = new File(mappedCache, "top/theillusivec4/curios/curios-forge/5.11.0+1.20.1${mappedSuffix}/curios-forge-5.11.0+1.20.1${mappedSuffix}-api.jar")
+    if (gradle.startParameter.offline && gecko.isFile() && curios.isFile()) {
+        implementation files(gecko)
+        compileOnly files(curios)
+    } else {
+        implementation fg.deobf('software.bernie.geckolib:geckolib-forge-1.20.1:4.4.9')
+        compileOnly fg.deobf('top.theillusivec4.curios:curios-forge:5.11.0+1.20.1:api')
+    }
+
+    // Compile against the two local mod APIs only. Neither jar is distributed with EndSustain.
+    compileOnly files('../SlashBladeResharped-1.20.1-1.1.23.jar', '../FinaleBlade/build/libs/finale_blade-1.0.0.jar')
 
     // ---- 本地编译期依赖 ----
     // 灾变（潮汐钩爪兼容 Mixin 的编译期目标）与 JEI（隐藏虚空断刃的插件类）
@@ -92,6 +207,7 @@ dependencies {
 }
 
 tasks.named('processResources', ProcessResources).configure {
+    filteringCharset = 'UTF-8'
     var replaceProperties = [
             minecraft_version: minecraft_version, minecraft_version_range: minecraft_version_range,
             forge_version: forge_version, forge_version_range: forge_version_range,
@@ -189,6 +305,11 @@ static byte[] encryptClass(byte[] original) {
 }
 
 afterEvaluate {
+    // `jar` alone produces development-mapped classes; production SRG names (and @Shadow fields)
+    // only exist after reobfJar, so never leave an un-reobfuscated jar in build/libs.
+    tasks.named('jar') {
+        finalizedBy 'reobfJar'
+    }
     tasks.named('reobfJar') {
         finalizedBy 'encryptJar'
     }

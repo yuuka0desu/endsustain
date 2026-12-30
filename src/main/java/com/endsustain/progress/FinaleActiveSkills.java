@@ -285,6 +285,13 @@ public final class FinaleActiveSkills {
         return typeId != null && typeId.toString().equals(id);
     }
 
+    /** A pillar may restore ordinary damage, not a committed boss health deduction. */
+    public static void capPillarSnapshot(ServerPlayer player, float health) {
+        var data=player.getPersistentData();
+        if (data.getBoolean(PILLAR_PROTECTED) && data.getFloat(PILLAR_HEALTH_SNAPSHOT)>health)
+            data.putFloat(PILLAR_HEALTH_SNAPSHOT,health);
+    }
+
     @SubscribeEvent
     public static void onPillarProtectedPlayerTick(TickEvent.PlayerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || event.player.level().isClientSide

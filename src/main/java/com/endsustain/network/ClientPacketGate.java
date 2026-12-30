@@ -18,12 +18,36 @@ public final class ClientPacketGate {
 
     private ClientPacketGate() {}
 
-    /**
-     * 音乐轨切换下发。
-     *
-     * <p>注意此处以字符串形式引用客户端类——编译期不产生静态链接，
-     * 专用服务器不会因本方法而加载 {@code FinaleMusicPlayer}。
-     */
+    public static void guide(net.minecraft.nbt.CompoundTag data) {
+        DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> com.endsustain.client.screen.GuideScreen.receive(data));
+    }
+
+    public static void path(boolean allowed, int story, int witness, int tier) {
+        DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> com.endsustain.client.FinalePathClientState.receive(allowed, story, witness, tier));
+    }
+
+    public static void ultimate(int bossId, int mode, int ticks) {
+        DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> com.endsustain.client.FinalePresenceEffects.ultimate(bossId, mode, ticks));
+    }
+
+    public static void environment(boolean active) {
+        DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> com.endsustain.client.FinalePresenceEffects.setGlobalEnvironmentActive(active));
+    }
+
+    public static void screenTear(int ticks) {
+        DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> com.endsustain.client.FinaleWeatherEvents.startScreenTear(ticks));
+    }
+
+    public static void thorns(java.util.List<net.minecraft.core.BlockPos> positions) {
+        DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
+                () -> () -> com.endsustain.client.FinaleWeatherEvents.addThornSpikes(positions));
+    }
+
     public static void musicTrack(int trackOrdinal) {
         DistExecutor.unsafeRunWhenOn(Dist.CLIENT,
                 () -> () -> com.endsustain.client.music.FinaleMusicPlayer.receive(trackOrdinal));

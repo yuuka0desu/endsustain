@@ -74,7 +74,8 @@ public class GoetyCompat {
             applyIfPresent(entity, "setDamage", new Class<?>[]{float.class}, 10.0F);
             correctProjectileMotion(entity, boss, target, crystalId);
 
-            boss.level().addFreshEntity((net.minecraft.world.entity.Entity) entity);
+            if (entity instanceof Projectile p) p.setOwner(boss);
+            if (!boss.level().addFreshEntity((net.minecraft.world.entity.Entity) entity)) return false;
 
             EndSustain.LOGGER.debug("[终焉维系] Goety 聚晶施放: {}", crystalId);
             return true;
@@ -126,9 +127,9 @@ public class GoetyCompat {
                         .newInstance(level, target.position(), boss);
             }
             case "shocking_crystal" -> {
-                Method createMethod = entityType.getClass().getMethod("create", Level.class);
-                Object entity = createMethod.invoke(entityType, level);
-                ((net.minecraft.world.entity.Entity) entity).setPos(target.getX(), target.getY(), target.getZ());
+                var entity = ((net.minecraft.world.entity.EntityType<?>)entityType).create(level);
+                if (entity == null) yield null;
+                entity.setPos(target.getX(), target.getY(), target.getZ());
                 yield entity;
             }
             default -> {

@@ -29,7 +29,6 @@ public final class SmallZhanjiangEvents {
     private static final UUID BACK_SLOT = UUID.fromString("2ab076b4-2a2c-4351-a9bd-80528c561625");
     private static final UUID BELT_SLOT = UUID.fromString("f174b985-d31a-47e0-bbab-d1d710794de5");
     public static final String ACTIVE = "SmallZhanjiangActive";
-    public static final String LAST_ACTIVE_TICK = "SmallZhanjiangLastActiveTick";
     private static final String COMPANION = "SmallZhanjiangCompanion";
     private static final String FIRST_SPAWN_GIFT = "EndsustainReceivedFirstSmallZhanjiang";
     private static final String FIRST_SPAWN_GIFT_VERSION = "EndsustainFirstSmallZhanjiangGiftVersion";
@@ -42,33 +41,27 @@ public final class SmallZhanjiangEvents {
     public static void onPlayerTick(TickEvent.PlayerTickEvent event) {
         if (event.phase != TickEvent.Phase.END || event.player.level().isClientSide
                 || !(event.player instanceof ServerPlayer player)) return;
+        if (!player.isAlive() || player.isRemoved()) {
+            discardCompanion(player, player.serverLevel());
+            return;
+        }
         grantFirstSpawnGift(player);
-        boolean equipped = CuriosApi.getCuriosInventory(player)
-                .map(handler -> handler.findFirstCurio(ModItems.SMALL_ZHANJIANG.get()).isPresent()).orElse(false);
-        boolean firstTickThisSession = INITIALIZED_SESSIONS.add(player.getUUID());
-        boolean wasActive = player.getPersistentData().getBoolean(ACTIVE);
-        // 瞬时栏位修饰符不会跨登录保留；每次新会话必须重建一次，不能只依赖持久化 ACTIVE。
-        if (firstTickThisSession) {
+        // 在饰品回调全部结束后只读一次实际功能槽；背包、装饰槽和残留的增益均不算佩戴。
+        boolean equipped = CuriosApi.getCuriosInventory(player).map(handler ->
+                handler.getStacksHandler("guide").map(guide -> {
+                    var stacks = guide.getStacks();
+                    for (int i = 0; i < stacks.getSlots(); i++) {
+                        if (stacks.getStackInSlot(i).is(ModItems.SMALL_ZHANJIANG.get())) return true;
+                    }
+                    return false;
+                }).orElse(false)).orElse(false);
+        // 瞬时栏位修饰符不会跨登录保留；每次新会话必须重建一次。
+        if (INITIALIZED_SESSIONS.add(player.getUUID()) || equipped != player.getPersistentData().getBoolean(ACTIVE)) {
             setExtraSlots(player, equipped);
-            wasActive = equipped;
-        } else {
-            if (equipped && !wasActive) setExtraSlots(player, true);
-            if (!equipped && wasActive) setExtraSlots(player, false);
+            player.getPersistentData().putBoolean(ACTIVE, equipped);
         }
-        player.getPersistentData().putBoolean(ACTIVE, equipped);
-        int lastActiveTick = player.getPersistentData().getInt(LAST_ACTIVE_TICK);
-        if (equipped) {
-            player.getPersistentData().putInt(LAST_ACTIVE_TICK, player.tickCount);
-        } else if (player.tickCount - lastActiveTick <= 40) {
-            ensureCompanion(player, false);
-            return;
-        } else {
-            removeCompanion(player);
-            return;
-        }
-
-        ensureCompanion(player, true);
-        if (player.tickCount % 20 == 0) com.endsustain.progress.FinalePathProgress.scanInventory(player);
+        updateCompanion(player, equipped);
+        if (equipped && player.tickCount % 20 == 0) com.endsustain.progress.FinalePathProgress.scanInventory(player);
     }
 
     private static void setExtraSlots(ServerPlayer player, boolean add) {
@@ -85,41 +78,45 @@ public final class SmallZhanjiangEvents {
         });
     }
 
-    public static void ensureCompanion(ServerPlayer player, boolean requireEquipped) {
-        if (!(player.level() instanceof ServerLevel level)) return;
-        SmallZhanjiangCompanionEntity companion = null;
-        if (player.getPersistentData().hasUUID(COMPANION)) {
-            Entity entity = level.getEntity(player.getPersistentData().getUUID(COMPANION));
-            if (entity instanceof SmallZhanjiangCompanionEntity found && !found.isRemoved()) {
-                companion = found;
-            }
-        }
-        if (companion != null) {
-            if (!player.getUUID().equals(companion.getOwnerUuid())) {
-                EndSustain.LOGGER.info("[小蘸酱] 发现 owner 不匹配，重新绑定：{}", player.getGameProfile().getName());
-                companion.discard();
-                companion = null;
-            } else {
-                companion.positionAtOwner(player);
-                return;
-            }
-        }
-        if (!requireEquipped) return;
-        companion = new SmallZhanjiangCompanionEntity(ModEntities.SMALL_ZHANJIANG_COMPANION.get(), level);
-        companion.setOwner(player);
-        companion.positionAtOwner(player);
-        level.addFreshEntity(companion);
-        player.getPersistentData().putUUID(COMPANION, companion.getUUID());
-        EndSustain.LOGGER.info("[小蘸酱] 已生成技术伴侣实体：{} -> {}", player.getGameProfile().getName(), companion.getUUID());
+    public static boolean isBound(Player player, SmallZhanjiangCompanionEntity companion) {
+        var data = player.getPersistentData();
+        return player.getUUID().equals(companion.getOwnerUuid()) && data.hasUUID(COMPANION)
+                && companion.getUUID().equals(data.getUUID(COMPANION));
     }
 
-    public static void removeCompanion(ServerPlayer player) {
-        if (player.getPersistentData().hasUUID(COMPANION) && player.level() instanceof ServerLevel level) {
-            Entity entity = level.getEntity(player.getPersistentData().getUUID(COMPANION));
-            if (entity != null) entity.discard();
-            EndSustain.LOGGER.info("[小蘸酱] 已移除技术伴侣实体：{}", player.getGameProfile().getName());
+    private static SmallZhanjiangCompanionEntity boundCompanion(ServerPlayer player, ServerLevel level) {
+        var data = player.getPersistentData();
+        if (!data.hasUUID(COMPANION)) return null;
+        Entity entity = level.getEntity(data.getUUID(COMPANION));
+        if (entity instanceof SmallZhanjiangCompanionEntity companion && !companion.isRemoved()
+                && isBound(player, companion)) return companion;
+        // 失效或指向其他玩家时只解除自己的引用，不动对方的实体。
+        data.remove(COMPANION);
+        return null;
+    }
+
+    private static void updateCompanion(ServerPlayer player, boolean equipped) {
+        ServerLevel level = player.serverLevel();
+        SmallZhanjiangCompanionEntity companion = boundCompanion(player, level);
+        if (companion == null) {
+            if (!equipped) return;
+            companion = new SmallZhanjiangCompanionEntity(ModEntities.SMALL_ZHANJIANG_COMPANION.get(), level);
+            companion.startFlight(player);
+            if (level.addFreshEntity(companion)) {
+                player.getPersistentData().putUUID(COMPANION, companion.getUUID());
+            }
+            return;
         }
+        // 一次玩家 tick 只推进一步；保留绑定直到真正飞离，以便中途重新佩戴。
+        companion.advanceFlight(player, equipped);
+        if (companion.isRemoved() && isBound(player, companion)) player.getPersistentData().remove(COMPANION);
+    }
+
+    private static void discardCompanion(ServerPlayer player, ServerLevel level) {
+        SmallZhanjiangCompanionEntity companion = boundCompanion(player, level);
+        if (companion == null) return;
         player.getPersistentData().remove(COMPANION);
+        companion.discard();
     }
 
     @SubscribeEvent
@@ -150,13 +147,23 @@ public final class SmallZhanjiangEvents {
 
     @SubscribeEvent
     public static void onLogout(net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent event) {
-        INITIALIZED_SESSIONS.remove(event.getEntity().getUUID());
+        if (!(event.getEntity() instanceof ServerPlayer player)) return;
+        INITIALIZED_SESSIONS.remove(player.getUUID());
+        discardCompanion(player, player.serverLevel());
+    }
+
+    @SubscribeEvent
+    public static void onDimensionChange(net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) return;
+        ServerLevel previous = player.serverLevel().getServer().getLevel(event.getFrom());
+        if (previous != null) discardCompanion(player, previous);
     }
 
     @SubscribeEvent
     public static void onClone(net.minecraftforge.event.entity.player.PlayerEvent.Clone event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         INITIALIZED_SESSIONS.remove(player.getUUID());
+        if (event.getOriginal() instanceof ServerPlayer original) discardCompanion(original, original.serverLevel());
         var old = event.getOriginal().getPersistentData();
         player.getPersistentData().putBoolean(FIRST_SPAWN_GIFT, old.getBoolean(FIRST_SPAWN_GIFT));
         player.getPersistentData().putInt(FIRST_SPAWN_GIFT_VERSION, old.getInt(FIRST_SPAWN_GIFT_VERSION));

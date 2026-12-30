@@ -1,8 +1,18 @@
 package com.endsustain.item.weapon;
 
+import com.endsustain.client.renderer.EndsustainBladeItemRenderer;
 import com.endsustain.entity.boss.EndsustainBladeEntity;
+import com.endsustain.entity.projectile.EndsustainBladeDamageCarrierEntity;
+import com.endsustain.combat.BladeDamagePolicy;
 import com.google.common.collect.ImmutableMultimap;
 import com.google.common.collect.Multimap;
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.math.Axis;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.renderer.BlockEntityWithoutLevelRenderer;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
@@ -28,11 +38,19 @@ import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
+import net.minecraftforge.client.extensions.common.IClientItemExtensions;
+import software.bernie.geckolib.animatable.GeoItem;
+import software.bernie.geckolib.core.animatable.instance.AnimatableInstanceCache;
+import software.bernie.geckolib.core.animation.AnimatableManager;
+import software.bernie.geckolib.util.GeckoLibUtil;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
-public class EndsustainBladeItem extends TridentItem {
+public class EndsustainBladeItem extends TridentItem implements GeoItem {
+    private final AnimatableInstanceCache cache = GeckoLibUtil.createInstanceCache(this);
+    private static final int CHARGE_TICKS = 10;
     public static final String THROW_TAG = "endsustain_blade_throw";
     public static final String STACK_DATA_KEY = "EndsustainBladeStack";
     private static final String PLAY_MINUTES_KEY = "EndsustainPlayMinutes";
@@ -43,6 +61,50 @@ public class EndsustainBladeItem extends TridentItem {
 
     public EndsustainBladeItem(Properties properties) {
         super(properties);
+    }
+
+    @Override
+    public AnimatableInstanceCache getAnimatableInstanceCache() {
+        return cache;
+    }
+
+    @Override
+    public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {
+        // Static weapon; the boss arm and the projectile supply its motion.
+    }
+
+    @Override
+    public void initializeClient(Consumer<IClientItemExtensions> consumer) {
+        consumer.accept(new IClientItemExtensions() {
+            private EndsustainBladeItemRenderer renderer;
+
+            @Override
+            public boolean applyForgeHandTransform(PoseStack pose, LocalPlayer player, HumanoidArm arm,
+                                                   ItemStack stack, float partial, float equip, float swing) {
+                int side = arm == HumanoidArm.RIGHT ? 1 : -1;
+                InteractionHand hand = arm == player.getMainArm() ? InteractionHand.MAIN_HAND : InteractionHand.OFF_HAND;
+                boolean drawing = player.isUsingItem() && player.getUsedItemHand() == hand
+                        && player.getUseItem().is(stack.getItem());
+                float draw = drawing ? Mth.clamp((player.getTicksUsingItem() + partial) / CHARGE_TICKS, 0F, 1F) : 0F;
+                draw = draw * draw * (3F - 2F * draw);
+                float slash = drawing ? 0F : Mth.sin(Mth.sqrt(swing) * Mth.PI);
+
+                // The grip is the origin, +Y is the tip. Lift to the shoulder and aim down -Z;
+                // never apply the trident's additional spear rotation or stretch to this mesh.
+                pose.translate(side * (.46F - .27F * slash), -.415F + .54F * draw - .6F * equip + .1F * slash,
+                        -.8F + .08F * draw - .15F * slash);
+                pose.mulPose(Axis.YP.rotationDegrees(side * (13F * draw + 35F * slash)));
+                pose.mulPose(Axis.XP.rotationDegrees(-29F - 68F * draw - 42F * slash));
+                pose.mulPose(Axis.ZP.rotationDegrees(side * (-23F * (1F - draw) + 36F * slash)));
+                return true;
+            }
+
+            @Override
+            public BlockEntityWithoutLevelRenderer getCustomRenderer() {
+                if (renderer == null) renderer = new EndsustainBladeItemRenderer();
+                return renderer;
+            }
+        });
     }
 
     public static int getPlayTimeMinutes(ServerPlayer player) {
@@ -77,7 +139,7 @@ public class EndsustainBladeItem extends TridentItem {
     public Multimap<Attribute, AttributeModifier> getAttributeModifiers(EquipmentSlot slot, ItemStack stack) {
         if (slot != EquipmentSlot.MAINHAND) return super.getAttributeModifiers(slot, stack);
         int minutes = stack.getOrCreateTag().getInt(PLAY_MINUTES_KEY);
-        double whiteDamage = (double) DAMAGE_PER_MINUTE * minutes;
+        double whiteDamage = BladeDamagePolicy.sanitizeAttribute((double) DAMAGE_PER_MINUTE * minutes);
         ImmutableMultimap.Builder<Attribute, AttributeModifier> builder = ImmutableMultimap.builder();
         builder.put(Attributes.ATTACK_DAMAGE, new AttributeModifier(BASE_ATTACK_DAMAGE_UUID,
                 "Tool modifier", whiteDamage - 1.0D, AttributeModifier.Operation.ADDITION));
@@ -117,7 +179,7 @@ public class EndsustainBladeItem extends TridentItem {
     public void releaseUsing(ItemStack stack, Level level, LivingEntity living, int timeLeft) {
         if (!(living instanceof Player player)) return;
         int charge = this.getUseDuration(stack) - timeLeft;
-        if (charge < 10) return;
+        if (charge < CHARGE_TICKS) return;
 
         int riptide = EnchantmentHelper.getRiptide(stack);
         if (riptide > 0) {
@@ -134,12 +196,18 @@ public class EndsustainBladeItem extends TridentItem {
             enchantments.put(Enchantments.LOYALTY, Math.max(3, enchantments.getOrDefault(Enchantments.LOYALTY, 0)));
             EnchantmentHelper.setEnchantments(enchantments, thrownStack);
 
+            if (!(player instanceof ServerPlayer serverPlayer)) return;
             ItemStack carriedStack = player.getAbilities().instabuild ? ItemStack.EMPTY : thrownStack;
-            EndsustainBladeEntity blade = new EndsustainBladeEntity(level, player, carriedStack);
+            EndsustainBladeDamageCarrierEntity carrier = new EndsustainBladeDamageCarrierEntity(level, serverPlayer, thrownStack);
+            carrier.shootFromRotation(player, player.getXRot(), player.getYRot(), 0.0F, 2.8F, 0.4F);
+            if (!level.addFreshEntity(carrier)) return;
+
+            EndsustainBladeEntity blade = new EndsustainBladeEntity(level, player, carriedStack, carrier.getUUID());
             blade.shootFromRotation(player, player.getXRot(), player.getYRot(), 0.0F, 2.8F, 0.4F);
             blade.addTag(THROW_TAG);
             blade.getPersistentData().put(STACK_DATA_KEY, thrownStack.save(new CompoundTag()));
             if (!level.addFreshEntity(blade)) {
+                carrier.discard();
                 return;
             }
             level.playSound(null, blade, SoundEvents.TRIDENT_THROW, SoundSource.PLAYERS, 1.0F, 1.0F);

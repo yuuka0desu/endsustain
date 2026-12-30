@@ -11,8 +11,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * 终焉强杀链独立线程监听器：
- * - 监听终焉之刃的所有伤害流程（入口/各层/看门狗/超时/agent）；
- * - 监听被强杀生物的所有 tick 事件（每 tick 状态快照）。
+ * - 记录命中实例的运行期分析结果和结算分支，不保留实体引用。
  * 事件经有界队列交给独立守护线程异步写入 logs/endsustain-killchain.log，
  * 不阻塞游戏主线程；队列满时丢弃最旧事件。
  */
@@ -100,7 +99,7 @@ public final class KillChainMonitor {
                 + " hp=" + target.getHealth() + "/" + target.getMaxHealth()
                 + " deathTime=" + target.deathTime
                 + " dead=" + target.isDeadOrDying()
-                + " removed=" + EntityRawState.rawRemoved(target)
+                + " removed=" + target.isRemoved()
                 + (detail == null ? "" : " " + detail));
     }
 

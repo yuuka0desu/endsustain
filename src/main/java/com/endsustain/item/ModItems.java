@@ -1,6 +1,7 @@
 package com.endsustain.item;
 
 import com.endsustain.EndSustain;
+import com.endsustain.assistant.CompressedBiscuitItem;
 import com.endsustain.entity.ModEntities;
 import net.minecraft.world.item.Item;
 import net.minecraftforge.common.ForgeSpawnEggItem;
@@ -51,6 +52,10 @@ public class ModItems {
 
     public static final RegistryObject<Item> SMALL_ZHANJIANG = ITEMS.register("small_zhanjiang",
             () -> new SmallZhanjiangItem(new Item.Properties().stacksTo(1).fireResistant()));
+
+    // 小蘸酱内部食物仓可取出的压缩饼干；食用逻辑由自身代理原食物完成。
+    public static final RegistryObject<Item> COMPRESSED_BISCUIT = ITEMS.register("compressed_biscuit",
+            () -> new CompressedBiscuitItem(new Item.Properties().stacksTo(1)));
 
     // 三叉戟投掷逻辑的直线崩溃信号武器
     public static final RegistryObject<Item> NULL_VOID_BLADE = ITEMS.register("null_void_blade",

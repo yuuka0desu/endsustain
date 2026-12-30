@@ -34,6 +34,7 @@ public class SpellProjectile extends Projectile {
     public SpellProjectile(Level level, FinaleEndsustainEntity owner, LivingEntity target, float damage, float impactRadius) {
         super(ModEntities.SPELL_PROJECTILE.get(), level);
         this.owner = owner;
+        setOwner(owner);
         this.target = target;
         this.damage = damage;
         this.impactRadius = impactRadius;
@@ -45,6 +46,8 @@ public class SpellProjectile extends Projectile {
         this.damage = 1.0F;
         this.impactRadius = 0.0F;
     }
+
+    @Override public boolean shouldBeSaved() { return false; }
 
     @Override
     public void tick() {
@@ -77,9 +80,7 @@ public class SpellProjectile extends Projectile {
     protected void onHitEntity(EntityHitResult result) {
         Entity hit = result.getEntity();
         if (hit == this.owner) return;
-        hit.invulnerableTime = 0;
         hit.hurt(this.damageSources().indirectMagic(this, this.owner), this.damage);
-        hit.invulnerableTime = 0;
         burst();
     }
 
@@ -101,9 +102,7 @@ public class SpellProjectile extends Projectile {
                     double distance = living.distanceTo(this);
                     if (distance <= this.impactRadius) {
                         float scaledDamage = this.damage * (float)Math.max(0.35D, 1.0D - distance / this.impactRadius);
-                        living.invulnerableTime = 0;
                         living.hurt(this.damageSources().indirectMagic(this, this.owner), scaledDamage);
-                        living.invulnerableTime = 0;
                     }
                 }
             }

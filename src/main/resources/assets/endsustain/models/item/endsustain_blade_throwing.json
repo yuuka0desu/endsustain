@@ -1,0 +1,15 @@
+{
+  "parent": "endsustain:item/endsustain_blade",
+  "display": {
+    "thirdperson_righthand": {
+      "rotation": [180, 90, 0],
+      "translation": [0, -2, 0],
+      "scale": [0.789, 0.789, 0.789]
+    },
+    "thirdperson_lefthand": {
+      "rotation": [180, 90, 0],
+      "translation": [0, -2, 0],
+      "scale": [0.789, 0.789, 0.789]
+    }
+  }
+}

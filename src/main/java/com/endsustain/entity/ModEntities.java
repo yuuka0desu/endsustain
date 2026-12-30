@@ -5,6 +5,7 @@ import com.endsustain.entity.boss.EndsustainBladeEntity;
 import com.endsustain.entity.boss.FinaleEndsustainEntity;
 import com.endsustain.entity.boss.SpellProjectile;
 import com.endsustain.entity.boss.QunUEntity;
+import com.endsustain.entity.projectile.EndsustainBladeDamageCarrierEntity;
 import com.endsustain.entity.projectile.IlusiAteProjectileEntity;
 import com.endsustain.entity.companion.SmallZhanjiangCompanionEntity;
 import com.endsustain.entity.projectile.IlusiHomingTridentEntity;
@@ -24,7 +25,7 @@ public class ModEntities {
     // Boss：落幕之终焉——末影蘸酱
     public static final RegistryObject<EntityType<FinaleEndsustainEntity>> FINALE =
             ENTITIES.register("finale", () -> EntityType.Builder.of(FinaleEndsustainEntity::new, MobCategory.MONSTER)
-                    .sized(0.8F, 1.8F)
+                    .sized(0.8F, 1.8F).updateInterval(1)
                     .fireImmune()
                     .build("finale"));
 
@@ -46,6 +47,16 @@ public class ModEntities {
                     .clientTrackingRange(64)
                     .updateInterval(1)
                     .build("endsustain_blade_projectile"));
+
+    // 玩家投掷终焉之刃的标准 AbstractArrow 伤害载体；可见刀体与碰撞伤害分离。
+    public static final RegistryObject<EntityType<EndsustainBladeDamageCarrierEntity>> ENDSUSTAIN_BLADE_DAMAGE_CARRIER =
+            ENTITIES.register("endsustain_blade_damage_carrier", () -> EntityType.Builder
+                    .<EndsustainBladeDamageCarrierEntity>of(EndsustainBladeDamageCarrierEntity::new, MobCategory.MISC)
+                    .sized(0.25F, 0.25F)
+                    .noSave().noSummon()
+                    .clientTrackingRange(64)
+                    .updateInterval(1)
+                    .build("endsustain_blade_damage_carrier"));
 
     // 无抛物线直线飞行体：对路径上的其他玩家投递双重崩溃信号
     public static final RegistryObject<EntityType<NullVoidProjectileEntity>> NULL_VOID_PROJECTILE =

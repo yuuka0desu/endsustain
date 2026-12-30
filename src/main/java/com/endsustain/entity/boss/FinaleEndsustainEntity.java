@@ -1,1601 +1,805 @@
 package com.endsustain.entity.boss;
 
 import com.endsustain.combat.TrueKillUtil;
+import com.endsustain.compat.goety.ClosingRitualCompat;
+import com.endsustain.item.ModItems;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.damagesource.DamageTypes;
+import net.minecraft.network.chat.Component;
+import static com.endsustain.entity.boss.FinaleLedger.*;
+import static com.endsustain.entity.boss.FinaleHealth.*;
 import com.endsustain.event.ForgeBusEvents;
+import com.endsustain.progress.FinaleMilestones;
+import java.util.*;
+import javax.annotation.Nullable;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.syncher.EntityDataAccessor;
-import net.minecraft.network.syncher.EntityDataSerializers;
-import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.core.Direction;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.nbt.CompoundTag;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.server.level.ServerBossEvent;
-import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.syncher.*;
+import net.minecraft.server.level.*;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.BossEvent;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
-import net.minecraft.world.entity.ai.attributes.Attributes;
-import net.minecraft.world.entity.ai.goal.FloatGoal;
-import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
-import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
-
-import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
-import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.*;
+import net.minecraft.world.entity.ai.attributes.*;
+import net.minecraft.world.entity.ai.goal.*;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.pathfinder.BlockPathTypes;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.core.particles.ParticleTypes;
-import net.minecraftforge.registries.ForgeRegistries;
 import software.bernie.geckolib.animatable.GeoEntity;
 import software.bernie.geckolib.core.animatable.instance.AnimatableInstanceCache;
 import software.bernie.geckolib.core.animation.AnimatableManager;
-import software.bernie.geckolib.core.animation.AnimationController;
-import software.bernie.geckolib.core.animation.RawAnimation;
 import software.bernie.geckolib.util.GeckoLibUtil;
 
-import javax.annotation.Nullable;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.UUID;
-
-/**
- * Boss —— 落幕之终焉·末影蘸酱 (Finale Endsustain)。<br>
- * 使用原版 PlayerModel 渲染，无第三方模组依赖。<p>
- * 三套技能组：<ol>
- *   <li><b>铁魔法</b>：黑洞 lv10 / 魔法飞弹 lv255 / 星海落瀑 lv255 /
- *       混沌黑焰 lv35 / 死烟吞噬 lv35 / 巫术湮灭射线 lv35</li>
- *   <li><b>诡厄巫法</b>：六种聚晶</li>
- *   <li><b>近战/特殊</b>：终焉之刃投掷（制导追踪+忠诚回收）；
- *       必杀技举刃→锁定冲刺→收刀→1tick 后 2147483647 真实伤害</li>
- * </ol>
- * 受伤必触发瞬移到 32 格内地面（冷却 10 秒）。
- */
 public class FinaleEndsustainEntity extends Monster implements GeoEntity {
-    private UUID encounterId = UUID.randomUUID();
+    public static final int PHASE_NEUTRAL=0, PHASE_SLEEPING=1, PHASE_HOSTILE=2;
+    private static final EntityDataAccessor<Integer> SOCIAL = SynchedEntityData.defineId(FinaleEndsustainEntity.class,EntityDataSerializers.INT);
+    private static final EntityDataAccessor<CompoundTag> CAST = SynchedEntityData.defineId(FinaleEndsustainEntity.class,EntityDataSerializers.COMPOUND_TAG);
+    private final AnimatableInstanceCache animations=GeckoLibUtil.createInstanceCache(this);
+    private final ServerBossEvent bar=new ServerBossEvent(getDisplayName(),BossEvent.BossBarColor.PURPLE,BossEvent.BossBarOverlay.PROGRESS);
+    private static final EntityDataAccessor<Float> SLEEP_YAW = SynchedEntityData.defineId(FinaleEndsustainEntity.class,EntityDataSerializers.FLOAT);
+    // Keep the held item and upper-body track on the same server frame when ClientLevel time jumps.
+    private static final EntityDataAccessor<Integer> POSE_FRAME = SynchedEntityData.defineId(FinaleEndsustainEntity.class,EntityDataSerializers.INT);
+    private int poseReceivedAt, poseInterval = 1;
+    final FinaleStride stride = new FinaleStride();
+    private final FinaleCombat combat=new FinaleCombat(this);
+    private final FinaleStarfall starfall=new FinaleStarfall(this);
+    private FinaleCast cast=FinaleCast.IDLE;
+    private UUID encounterId=UUID.randomUUID();
     private int officialPhase;
-
-    // ======================== GeckoLib 动画接口 ================
-    private final AnimatableInstanceCache animCache = GeckoLibUtil.createInstanceCache(this);
-    private boolean animationSleepingState;
-
-    @Override
-    public void registerControllers(AnimatableManager.ControllerRegistrar controllers) {
-        AnimationController<FinaleEndsustainEntity> mainController = new AnimationController<>(this, "main", 0, state -> {
-            boolean sleeping = isSleeping();
-            if (sleeping != animationSleepingState) {
-                animationSleepingState = sleeping;
-                state.getController().forceAnimationReset();
-            }
-            if (sleeping) {
-                // 闭眼睡觉：任何残留动作（施法/受击等）都强制中断并切回 sleep 循环动画
-                var current = state.getController().getCurrentAnimation();
-                boolean isSleepAnim = current != null && current.animation() != null
-                        && "sleep".equals(current.animation().name());
-                if (!isSleepAnim) {
-                    state.getController().forceAnimationReset();
-                }
-                return state.setAndContinue(RawAnimation.begin().thenLoop("sleep"));
-            }
-            if (getAttackState() == STATE_CASTING || getAttackState() == STATE_CHARM) {
-                return state.setAndContinue(RawAnimation.begin().thenPlayAndHold("cast_forward"));
-            }
-            if (getAttackState() == STATE_THROW_BLADE) {
-                return state.setAndContinue(RawAnimation.begin().thenPlayAndHold("blade_raise"));
-            }
-            if (getAttackState() >= STATE_ULT_RAISE && getAttackState() <= STATE_ULT_SHEATHE) {
-                return state.setAndContinue(RawAnimation.begin().thenPlayAndHold("animation.blade_raise"));
-            }
-            return state.setAndContinue(RawAnimation.begin().thenLoop("animation.idle"));
-        });
-        mainController.setAnimationSpeedHandler(entity ->
-                entity.getAttackState() == STATE_CASTING || entity.getAttackState() == STATE_CHARM || entity.getAttackState() == STATE_THROW_BLADE ? 5.0D : 1.0D);
-        controllers.add(mainController);
-    }
-    @Override public AnimatableInstanceCache getAnimatableInstanceCache() { return this.animCache; }
-    @Override public double getTick(Object o) { return this.tickCount; }
-
-    // ======================== 技能 ID ========================
-    public static final String SPELL_BLACK_HOLE       = "black_hole";
-    public static final String SPELL_MAGIC_MISSILE    = "magic_missile";
-    public static final String SPELL_STARFALL         = "starfall";
-    public static final String SPELL_CHAOS_FLAME      = "chaos_orb";
-    public static final String SPELL_DEATH_SMOKE      = "devour";
-    public static final String SPELL_ANNIHILATION_RAY = "ray_of_siphoning";
-    public static final String SPELL_DANMAKU_BARRAGE  = "danmaku_barrage";
-    public static final String SPELL_GLACIER_STRIKE   = "glacier_strike";
-    public static final String SPELL_EARTHQUAKE       = "earthquake";
-
-    public static final String CRYSTAL_REND    = "rending_crystal";
-    public static final String CRYSTAL_CULT    = "cult_crystal";
-    public static final String CRYSTAL_CORRUPT = "corrupting_crystal";
-    public static final String CRYSTAL_WITHER  = "wither_crystal";
-    public static final String CRYSTAL_BIND    = "binding_crystal";
-    public static final String CRYSTAL_SHOCK   = "shocking_crystal";
-
-    // ======================== 状态机 ========================
-    public static final int STATE_IDLE         = 0;
-    public static final int STATE_CASTING      = 1;   // 铁魔法 / 诡厄巫法 施法中
-    public static final int STATE_THROW_BLADE  = 2;   // 投掷终焉之刃
-    public static final int STATE_ULT_RAISE    = 3;
-    public static final int STATE_ULT_DASH     = 4;
-    public static final int STATE_ULT_SHEATHE  = 5;
-    public static final int STATE_CHARM        = 6;
-    private static final int ULTIMATE_COOLDOWN_TICKS = 20 * 60;
-    public static final int PHASE_NEUTRAL = 0, PHASE_SLEEPING = 1, PHASE_HOSTILE = 2;
-    private static final EntityDataAccessor<Integer> SOCIAL_PHASE =
-            SynchedEntityData.defineId(FinaleEndsustainEntity.class, EntityDataSerializers.INT);
     private int neutralIdleTicks, neutralHurtTicks, sleepSummonTicks;
     private float observedHealth;
-    private boolean hitWithoutDamage;
-    private boolean sleepInvulnerable;
-    private final java.util.Set<UUID> qunUIds = new java.util.HashSet<>();
-    private final Map<UUID, Integer> sleepDamageBonus = new HashMap<>();
+    private boolean hitWithoutDamage, sleepInvulnerable;
+    private final Set<UUID> qunUIds=new HashSet<>();
+    private final Map<UUID,Integer> sleepDamageBonus=new HashMap<>();
+    private boolean ending, resolved;
+    private DamageSource deathSource;
+    private Vec3 lastGround;
+    private FinaleHealth health;
+    private long savedImmunity,savedRevision;
+    private boolean missingEncounter;
+    private boolean publishing,retired,receiving,internalAbsorption;
+    private volatile boolean suspectDeath;
+    private boolean savedCurtain;
+    private UUID savedKiller;
+    private DamageSource incoming;
+    private boolean incomingBlade;
+    private static final StackWalker COMMAND_CONTEXT=StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+    private FinaleSettlement settlement;
 
-    private static final EntityDataAccessor<Boolean> TAIL_KILL_DOOM =
-            SynchedEntityData.defineId(FinaleEndsustainEntity.class, EntityDataSerializers.BOOLEAN);
-    private static final EntityDataAccessor<Integer> ATTACK_STATE =
-            SynchedEntityData.defineId(FinaleEndsustainEntity.class, EntityDataSerializers.INT);
-    private static final EntityDataAccessor<Integer> ATTACK_TICK =
-            SynchedEntityData.defineId(FinaleEndsustainEntity.class, EntityDataSerializers.INT);
-    private static final EntityDataAccessor<Integer> CAST_ANIMATION =
-            SynchedEntityData.defineId(FinaleEndsustainEntity.class, EntityDataSerializers.INT);
-
-    private final ServerBossEvent bossEvent = new ServerBossEvent(
-            this.getDisplayName(), BossEvent.BossBarColor.PURPLE, BossEvent.BossBarOverlay.PROGRESS);
-
-    @Nullable private Player ultTarget;
-    @Nullable private Vec3   ultLockedPos;
-    @Nullable private Vec3   ultEntryPos;
-    @Nullable private Vec3   ultExitPos;
-    private boolean  ultDamagePending;
-
-    /** 当前正在释放的技能名（仅记录，真实接入由 compat 层完成） */
-    @Nullable private String currentCastingSpell;
-    @Nullable private Player magicMissileBarrageTarget;
-    @Nullable private Player charmedTarget;
-    @Nullable private UUID charmTrackingTarget;
-    private int charmTrackingTicks;
-    private boolean charmReady;
-    private final Map<String, Long> nonPlayerDamageTicks = new HashMap<>();
-    private int teleportCooldown;
-    private int passiveCrystalAnchorCooldown;
-    @Nullable private Vec3 starStrikeDomainCenter;
-    private int starStrikeDomainTicks;
-    private volatile boolean combatDeathTailStarted;
-    private volatile boolean combatDeathTailResolved;
-    private boolean tailHealthWrite;
-    @Nullable private net.minecraft.world.damagesource.DamageSource combatDeathSource;
-    private int ultimateCooldown;
-
-    // ======================== 构造 ========================
-
-    public FinaleEndsustainEntity(EntityType<? extends Monster> type, Level level) {
-        super(type, level);
-        getPersistentData().putUUID("EncounterId", encounterId);
-        this.xpReward = 5000;
-        bindLootTable();
+    public final boolean permitsDeathEvent(DamageSource source) {
+        return settlement!=null && settlement.accepts(source) && isCombatDeathTailResolved();
     }
-
-    /** Mob.getLootTable 为 final、lootTable 字段为 private：通过反射绑定战利品表。 */
-    private void bindLootTable() {
-        net.minecraft.resources.ResourceLocation table =
-                new net.minecraft.resources.ResourceLocation(com.endsustain.EndSustain.MOD_ID, "entities/finale");
-        for (String name : new String[]{"f_21355_", "lootTable"}) {
-            try {
-                java.lang.reflect.Field field = net.minecraft.world.entity.Mob.class.getDeclaredField(name);
-                field.setAccessible(true);
-                field.set(this, table);
-                return;
-            } catch (Throwable ignored) {
-            }
-        }
-        com.endsustain.EndSustain.LOGGER.warn("[落幕终焉] 蘸酱Boss 战利品表绑定失败");
-    }
-
-    public static AttributeSupplier.Builder createAttributes() {
-        return Monster.createMonsterAttributes()
-                .add(Attributes.MAX_HEALTH,        120000.0D)
-                .add(Attributes.MOVEMENT_SPEED,         0.32D)
-                .add(Attributes.ATTACK_DAMAGE,          36.0D)
-                .add(Attributes.ARMOR,                  20.0D)
-                .add(Attributes.ARMOR_TOUGHNESS,        12.0D)
-                .add(Attributes.KNOCKBACK_RESISTANCE,   1.0D)
-                .add(Attributes.FOLLOW_RANGE,           64.0D);
-    }
-
-    // ======================== synch ========================
-
-    @Override
-    protected void defineSynchedData() {
-        super.defineSynchedData();
-        this.entityData.define(SOCIAL_PHASE, PHASE_NEUTRAL);
-        this.entityData.define(ATTACK_STATE, STATE_IDLE);
-        this.entityData.define(ATTACK_TICK, 0);
-        this.entityData.define(CAST_ANIMATION, 0);
-        this.entityData.define(TAIL_KILL_DOOM, false);
-    }
-
-    public int getSocialPhase() { return this.entityData.get(SOCIAL_PHASE); }
-    private void setSocialPhase(int phase) { this.entityData.set(SOCIAL_PHASE, phase); }
-    public boolean isSleeping() { return getSocialPhase() == PHASE_SLEEPING; }
-    public void wakeFromPlayerAttack(Player player) {
-        if (!isSleeping() && getSocialPhase() != PHASE_NEUTRAL) {
-            setTarget(player);
-            return;
-        }
-        enterHostileInternal();
-        setTarget(player);
-    }
-    public boolean canReceiveDamageNow() { return getSocialPhase() == PHASE_HOSTILE || !sleepInvulnerable; }
-    public int getSleepDamageBonusStacks(UUID player) { return sleepDamageBonus.getOrDefault(player, 0); }
-    public void addSleepDamageBonus(UUID player) { sleepDamageBonus.merge(player, 1, Integer::sum); }
-    public void clearSleepDamageBonusStacks(UUID player) { sleepDamageBonus.remove(player); }
-    void tickSocialPhase() { if (observedHealth <= 0.0F) observedHealth = getHealth(); FinaleEndsustainSocial.tick(this); }
-    void tickSleepingSummons() {
-        if (this.level() instanceof ServerLevel server) {
-            // 仅清理自己召唤的群u：校验从属标签，其他蘸酱 Boss 召唤的群u不参与本 Boss 的检测
-            qunUIds.removeIf(id -> {
-                Entity entity = server.getEntity(id);
-                return !(entity instanceof QunUEntity qun)
-                        || !qun.isAlive()
-                        || qun.level() != this.level()
-                        || qun.getOwnerBoss() == null
-                        || !qun.getOwnerBoss().equals(this.getUUID());
-            });
-        }
-        if (this.level() instanceof ServerLevel server && this.tickCount % 10 == 0) {
-            double angle = this.tickCount * 0.18D;
-            server.sendParticles(ParticleTypes.END_ROD, this.getX() + Math.cos(angle) * 0.45D,
-                    this.getEyeY() + 0.25D, this.getZ() + Math.sin(angle) * 0.45D,
-                    1, 0.08D, 0.06D, 0.08D, 0.01D);
-            server.sendParticles(ParticleTypes.REVERSE_PORTAL, this.getX(), this.getEyeY() + 0.55D,
-                    this.getZ(), 1, 0.28D, 0.12D, 0.28D, 0.01D);
-            if (this.tickCount % 40 == 0) {
-                double zHeight = 0.65D + (this.tickCount / 40 % 3) * 0.28D;
-                server.sendParticles(ParticleTypes.CLOUD, this.getX() + 0.35D,
-                        this.getEyeY() + zHeight, this.getZ(), 1, 0.04D, 0.03D, 0.04D, 0.005D);
-            }
-        }
-        if (isSleeping() && ++sleepSummonTicks >= 200) {
-            sleepSummonTicks = 0;
-            FinaleEndsustainSocial.summon(this);
-        }
-    }
-    public void trackQunU(UUID id) { qunUIds.add(id); }
-    public boolean ownsQunU(UUID id) { return qunUIds.contains(id); }
-    float getObservedHealthInternal() { return observedHealth; }
-    void setObservedHealthInternal(float value) { observedHealth = value; }
-    boolean hasHitWithoutDamageInternal() { return hitWithoutDamage; }
-    void incrementNeutralHurtInternal() { neutralHurtTicks++; }
-    int getNeutralHurtInternal() { return neutralHurtTicks; }
-    int getNeutralIdleInternal() { return neutralIdleTicks; }
-    int incrementNeutralIdleInternal() { return ++neutralIdleTicks; }
-    void enterHostileInternal() {
-        setSocialPhase(PHASE_HOSTILE);
-        neutralIdleTicks = neutralHurtTicks = 0;
-        hitWithoutDamage = false;
-        sleepInvulnerable = false;
-        sleepSummonTicks = 0;
-        setAttackState(STATE_IDLE);
-        if (getTarget() == null || !getTarget().isAlive()) {
-            Player nearest = findNearestPlayerInFollowRange();
-            if (nearest != null) setTarget(nearest);
-        }
-    }
-    void enterSleepingInternal() {
-        setSocialPhase(PHASE_SLEEPING);
-        sleepInvulnerable = true;
-        neutralIdleTicks = neutralHurtTicks = 0;
-        sleepSummonTicks = 0;
-        // 睡觉时强制中断所有动作：清空施法/魅惑状态并停止移动，确保进入闭眼睡觉动画。
-        setAttackState(STATE_IDLE);
-        setAttackTick(0);
-        this.currentCastingSpell = null;
-        this.magicMissileBarrageTarget = null;
-        this.charmedTarget = null;
-        this.getNavigation().stop();
-        this.setDeltaMovement(Vec3.ZERO);
-    }
-    public void onQunUKilled(UUID id) {
-        // 仅响应自己召唤的群u：多 Boss 场景下其他 Boss 的群u死亡不触发本 Boss 反应
-        if (!ownsQunU(id)) return;
-        qunUIds.remove(id);
-        if (isSleeping()) sleepInvulnerable = false;
-    }
-    public int  getAttackState()      { return this.entityData.get(ATTACK_STATE); }
-    public void setAttackState(int s) { this.entityData.set(ATTACK_STATE, s); }
-    public int  getAttackTick()       { return this.entityData.get(ATTACK_TICK); }
-    public void setAttackTick(int t)  { this.entityData.set(ATTACK_TICK, t); }
-    public int  getCastAnimationVariant() { return this.entityData.get(CAST_ANIMATION); }
-    private void randomizeCastAnimation() { this.entityData.set(CAST_ANIMATION, this.random.nextInt(3)); }
-
-    // ======================== AI ========================
-
-    @Override
-    protected void registerGoals() {
-        this.goalSelector.addGoal(0, new FloatGoal(this));
-        this.goalSelector.addGoal(1, new FinaleCombatGoal(this));
-        this.goalSelector.addGoal(8, new LookAtPlayerGoal(this, Player.class, 16.0F));
-        this.goalSelector.addGoal(8, new RandomLookAroundGoal(this));
-        this.targetSelector.addGoal(1, new HurtByTargetGoal(this));
-        this.targetSelector.addGoal(2, new NearestAttackableTargetGoal<>(this, Player.class, true));
-    }
-
-    // ======================== Boss bar ========================
-
-    @Override
-    public void startSeenByPlayer(ServerPlayer player) {
-        super.startSeenByPlayer(player);
-        this.bossEvent.addPlayer(player);
-        com.endsustain.progress.FinaleMilestones.award(player,
-                com.endsustain.progress.FinaleMilestones.BATTLE_STARTED);
-    }
-
-    @Override
-    public void stopSeenByPlayer(ServerPlayer player) {
-        super.stopSeenByPlayer(player);
-        this.bossEvent.removePlayer(player);
-    }
-
-    @Override
-    public void aiStep() {
-        super.aiStep();
-        this.bossEvent.setProgress(this.getHealth() / this.getMaxHealth());
-        // 虚空回拉：所处高度低于 -64 时强制传送回最近的地面
-        if (!this.level().isClientSide && this.getY() < VOID_Y_THRESHOLD) {
-            enforceMinimumHeight();
-        }
-        if (!this.level().isClientSide) ForgeBusEvents.observeFinaleBoss(this);
-        if (!this.level().isClientSide && combatDeathTailStarted) {
-            this.getNavigation().stop();
-            this.setDeltaMovement(Vec3.ZERO);
-            tickStarArrowTrueKill();
-            return;
-        }
-        if (!this.level().isClientSide) {
-            tickSocialPhase();
-            if (isSleeping()) {
-                tickSleepingSummons();
-                return;
-            }
-            if (getSocialPhase() == PHASE_HOSTILE) tickCharmTracking();
-        }
-        if (!this.level().isClientSide) {
-            if (getSocialPhase() == PHASE_HOSTILE && DimensionPhaseManager.tick(this)) return;
-            if (!this.getPersistentData().getBoolean("EndsustainAllChampionAffixes")
-                    && com.endsustain.compat.champions.ChampionsCompat.applyAllAffixes(this)) {
-                this.getPersistentData().putBoolean("EndsustainAllChampionAffixes", true);
-            }
-            if (this.teleportCooldown > 0) {
-                this.teleportCooldown--;
-            }
-            if (this.ultimateCooldown > 0) {
-                this.ultimateCooldown--;
-            }
-            suppressFlightInFollowRange();
-            tickPassiveCrystalAnchorAttack();
-            tickStarArrowTrueKill();
-            int state = getAttackState();
-            if (state != STATE_IDLE && this.tickCount % 8 == 0) {
-                spawnCastingAuraParticles(state);
-            }
-            // 施法中持续面朝目标追踪
-            if (state == STATE_CASTING || state == STATE_THROW_BLADE || state == STATE_CHARM) {
-                LivingEntity t = getTarget();
-                if (t != null) {
-                    lookAtPos(t.getX(), t.getEyeY(), t.getZ());
-                }
-                int tick = getAttackTick() + 1;
-                setAttackTick(tick);
-                if (state == STATE_CASTING && SPELL_MAGIC_MISSILE.equals(this.currentCastingSpell)) {
-                    Player barrageTarget = this.magicMissileBarrageTarget;
-                    if (barrageTarget == null || !barrageTarget.isAlive()) {
-                        barrageTarget = t instanceof Player p ? p : null;
-                        this.magicMissileBarrageTarget = barrageTarget;
-                    }
-                    if (barrageTarget != null) {
-                        lookAtPos(barrageTarget.getX(), barrageTarget.getEyeY(), barrageTarget.getZ());
-                        fireMagicMissileBarrageTick(barrageTarget, tick);
-                    }
-        if (tick >= 60) {
-                        // 魔法飞弹弹幕：每 tick 1 发，20 发/秒，持续 10 秒。
-                        setAttackState(STATE_IDLE);
-                        setAttackTick(0);
-                        this.currentCastingSpell = null;
-                        this.magicMissileBarrageTarget = null;
-                    }
-                } else if (state == STATE_CASTING && SPELL_BLACK_HOLE.equals(this.currentCastingSpell)) {
-                    // 黑洞持续期间 Boss 不受自身黑洞吸引：每 tick 停止导航并清空外部拉拽速度。
-                    this.getNavigation().stop();
-                    this.setDeltaMovement(Vec3.ZERO);
-                    this.hurtMarked = true;
-                    if (tick >= 100) {
-                        // 黑洞只持续 5 秒，到时强制清除 Boss 自己释放的黑洞实体。
-                        clearOwnedBlackHoles();
-                        setAttackState(STATE_IDLE);
-                        setAttackTick(0);
-                        this.currentCastingSpell = null;
-                        this.magicMissileBarrageTarget = null;
-                    }
-                } else if (state == STATE_CASTING && tick >= 4) {
-                    // 施法完成：动画速度 5 倍，实际施法占用同步缩短到原来的 20%
-                    setAttackState(STATE_IDLE);
-                    setAttackTick(0);
-                    this.currentCastingSpell = null;
-                    this.magicMissileBarrageTarget = null;
-                }
-                if (state == STATE_CHARM) {
-                    tickCharm(tick);
-                }
-                if (state == STATE_THROW_BLADE && tick >= 4) {
-                    setAttackState(STATE_IDLE);
-                    setAttackTick(0);
-                }
-            }
-            tickUltimate();
-        }
-    }
-
-    @Override
-    public boolean removeWhenFarAway(double distance) { return false; }
-
-    // ======================== 索敌范围禁飞 ========================
-
-    private void suppressFlightInFollowRange() {
-        if (this.tickCount % 10 != 0 || getSocialPhase() != PHASE_HOSTILE) return;
-        double range = this.getAttributeValue(Attributes.FOLLOW_RANGE);
-        for (Player player : this.level().getEntitiesOfClass(Player.class,
-                this.getBoundingBox().inflate(range),
-                p -> p.isAlive() && isAttackableGameMode(p))) {
-            if (player.getAbilities().flying) {
-                player.getAbilities().flying = false;
-                if (player instanceof ServerPlayer serverPlayer) {
-                    serverPlayer.onUpdateAbilities();
-                }
-            }
-        }
-    }
-
-    // ======================== 受伤瞬移 ========================
-
-    private boolean isNonPlayerDamageThrottled(net.minecraft.world.damagesource.DamageSource source) {
-        long now = this.level().getGameTime();
-        Entity sourceEntity = source.getEntity();
-        String key = sourceEntity != null
-                ? "entity:" + sourceEntity.getUUID()
-                : "type:" + source.getMsgId();
-        long window = sourceEntity != null ? 10L : 5L;
-        Long previous = nonPlayerDamageTicks.get(key);
-        nonPlayerDamageTicks.put(key, now);
-        return previous != null && now - previous < window;
-    }
-
-    @Override
-    public boolean hurt(net.minecraft.world.damagesource.DamageSource source, float amount) {
-        if (DimensionPhaseManager.isTransitioning(this) || combatDeathTailStarted) return false;
-        boolean playerDamage = source.getEntity() instanceof Player;
-        if (!playerDamage && isNonPlayerDamageThrottled(source)) return false;
-        boolean playerProjectile = source.getDirectEntity() instanceof net.minecraft.world.entity.projectile.Projectile
-                && playerDamage;
-        if (getSocialPhase() == PHASE_NEUTRAL) {
-            if (playerDamage) {
-                enterHostileInternal();
-                if (source.getEntity() instanceof LivingEntity attacker) setTarget(attacker);
-            } else {
-                hitWithoutDamage = true;
-                neutralHurtTicks = 0;
-                return false;
-            }
-        }
-        if (getSocialPhase() == PHASE_SLEEPING) {
-            if (!playerDamage) return false;
-            sleepInvulnerable = false;
-            enterHostileInternal();
-            if (source.getEntity() instanceof LivingEntity attacker) setTarget(attacker);
-        }
-        if (getAttackState() == STATE_CHARM && !playerDamage) {
-            return false;
-        }
-        if (source.getDirectEntity() instanceof net.minecraft.world.entity.projectile.Projectile
-                && !playerProjectile) {
-            return false;
-        }
-        if (!playerDamage) {
-            return false;
-        }
-        int state = getAttackState();
-        if (!this.level().isClientSide && this.isAlive() && this.teleportCooldown <= 0
-                && state != STATE_CHARM
-                && !(state >= STATE_ULT_RAISE && state <= STATE_ULT_SHEATHE)) {
-            Player nearestPlayer = findNearestPlayerInFollowRange();
-            if (nearestPlayer != null) {
-                teleportRandomAroundPlayer(nearestPlayer);
-            } else {
-                teleportRandomNearby();
-            }
-            this.teleportCooldown = 200; // 受击瞬移：100% 触发，冷却 10 秒
-        }
-        float cappedAmount = Math.min(amount, this.getMaxHealth() * 0.02F);
-        float resistedAmount = cappedAmount * 0.20F; // 全抗提升 80%
-        return super.hurt(source, resistedAmount);
-    }
-
-    private boolean isValidBossTarget(Entity entity) {
-        return entity != this
-                && entity.isAlive()
-                && entity.level() == this.level()
-                && !(entity instanceof com.endsustain.entity.companion.SmallZhanjiangCompanionEntity)
-                && (!(entity instanceof Player player) || isAttackableGameMode(player));
-    }
-
-    /** 只索敌生存与冒险模式玩家：创造、旁观一律不锁定。 */
-    private static boolean isAttackableGameMode(Player player) {
-        if (player.isSpectator()) return false;
-        if (player instanceof ServerPlayer serverPlayer) {
-            GameType type = serverPlayer.gameMode.getGameModeForPlayer();
-            return type == GameType.SURVIVAL || type == GameType.ADVENTURE;
-        }
-        return true;
-    }
-
-    /** 统一过滤：任何路径设置的锁敌目标都必须通过 isValidBossTarget。 */
-    @Override
-    public void setTarget(@Nullable LivingEntity target) {
-        super.setTarget(target != null && !isValidBossTarget(target) ? null : target);
-    }
-
-    private boolean isWithinFollowRange(LivingEntity target) {
-        if (!isValidBossTarget(target)) return false;
-        double range = this.getAttributeValue(Attributes.FOLLOW_RANGE);
-        return this.distanceToSqr(target) <= range * range;
-    }
-
-    private void tickCharmTracking() {
-        int state = getAttackState();
-        if (state == STATE_CHARM || state == STATE_ULT_RAISE
-                || state == STATE_ULT_DASH || state == STATE_ULT_SHEATHE) return;
-        Player target = findNearestPlayerInFollowRange();
-        if (target == null) {
-            charmTrackingTarget = null;
-            charmTrackingTicks = 0;
-            charmReady = false;
-            return;
-        }
-        UUID id = target.getUUID();
-        if (!id.equals(charmTrackingTarget)) {
-            charmTrackingTarget = id;
-            charmTrackingTicks = 0;
-            charmReady = false;
-        }
-        if (++charmTrackingTicks >= 12000) charmReady = true;
-    }
-
-    public boolean isCharmReadyFor(Player target) {
-        return charmReady && target != null && charmTrackingTarget != null
-                && charmTrackingTarget.equals(target.getUUID()) && isWithinFollowRange(target);
-    }
-
-    private void resetCharmTracking() {
-        charmTrackingTarget = null;
-        charmTrackingTicks = 0;
-        charmReady = false;
-    }
-
-    @Nullable
-    public Player findNearestPlayerInFollowRange() {
-        double followRange = this.getAttributeValue(Attributes.FOLLOW_RANGE);
-        double rangeSqr = followRange * followRange;
-        Player nearest = null;
-        double nearestDist = Double.MAX_VALUE;
-        for (Player player : this.level().getEntitiesOfClass(Player.class,
-                this.getBoundingBox().inflate(followRange),
-                p -> p.isAlive() && isAttackableGameMode(p))) {
-            double dist = this.distanceToSqr(player);
-            if (dist <= rangeSqr && dist < nearestDist) {
-                nearestDist = dist;
-                nearest = player;
-            }
-        }
-        return nearest;
-    }
-
-    public boolean teleportNearTarget(LivingEntity target, double preferredDistance) {
-        if (!isWithinFollowRange(target) || this.teleportCooldown > 0) return false;
-        net.minecraft.util.RandomSource rng = this.random;
-        for (int attempt = 0; attempt < 24; attempt++) {
-            double angle = rng.nextDouble() * Math.PI * 2.0D;
-            double distance = Math.max(3.0D, preferredDistance + rng.nextDouble() * 4.0D - 2.0D);
-            double tx = target.getX() + Math.cos(angle) * distance;
-            double tz = target.getZ() + Math.sin(angle) * distance;
-            for (int dy = 8; dy >= -8; dy--) {
-                double ty = target.getY() + dy;
-                if (ty < this.level().getMinBuildHeight() || ty > this.level().getMaxBuildHeight() - 3) continue;
-                net.minecraft.core.BlockPos bp = net.minecraft.core.BlockPos.containing(tx, ty, tz);
-                if (this.level().getBlockState(bp).isSolid()
-                        && this.level().isEmptyBlock(bp.above())
-                        && this.level().isEmptyBlock(bp.above(2))
-                        && Math.sqrt((tx - target.getX()) * (tx - target.getX())
-                                + (tz - target.getZ()) * (tz - target.getZ()))
-                                <= this.getAttributeValue(Attributes.FOLLOW_RANGE)) {
-                    this.getNavigation().stop();
-                    this.teleportTo(tx, bp.above().getY() + 0.01, tz);
-                    this.teleportCooldown = 20;
-                    lookAtPos(target.getX(), target.getEyeY(), target.getZ());
-                    return true;
-                }
-            }
-        }
+    public final boolean enterBaseDeath(DamageSource source) {
+        if (permitsDeathEvent(source) && settlement.enterDeath()) return true;
+        reportDeathAttempt();
         return false;
     }
+    public final boolean enterDeathLoot(DamageSource source) {
+        if (permitsDeathEvent(source) && settlement.enterLoot()) return true;
+        reportDeathAttempt();
+        return false;
+    }
+    public final boolean permitsDeathLoot() {
+        return settlement!=null && settlement.inLoot() && isCombatDeathTailResolved();
+    }
+    public final boolean claimDeathReward(DamageSource source) {
+        return permitsDeathEvent(source) && settlement.claimReward();
+    }
+    public final boolean claimKillScore(DamageSource source) {
+        return permitsDeathEvent(source) && settlement.claimScore();
+    }
+    public final boolean claimDeathExperience() {
+        return permitsDeathLoot() && settlement.claimExperience();
+    }
+    @Override public int getExperienceReward() { return permitsDeathLoot() ? super.getExperienceReward() : 0; }
+    @Override public boolean shouldDropExperience() { return permitsDeathLoot() && super.shouldDropExperience(); }
+    @Override protected boolean shouldDropLoot() { return permitsDeathLoot() && super.shouldDropLoot(); }
+    @Override protected void dropCustomDeathLoot(DamageSource source,int looting,boolean recent) {
+        if (permitsDeathLoot() && permitsDeathEvent(source)) super.dropCustomDeathLoot(source,looting,recent);
+        else reportDeathAttempt();
+    }
+    @Override protected void dropFromLootTable(DamageSource source,boolean recent) {
+        if (permitsDeathLoot() && permitsDeathEvent(source)) super.dropFromLootTable(source,recent);
+        else reportDeathAttempt();
+    }
 
-    /** 瞬移到指定玩家为中心 16 格半径内的随机地面，目的地保证上方 ≥2 格空气无窒息。 */
-    private void teleportRandomAroundPlayer(Player center) {
-        if (center == null || center.level() != this.level()) return;
-        net.minecraft.util.RandomSource rng = this.random;
-        for (int attempt = 0; attempt < 32; attempt++) {
-            int dx = rng.nextInt(32) - 16;
-            int dz = rng.nextInt(32) - 16;
-            double tx = center.getX() + dx;
-            double tz = center.getZ() + dz;
-            for (int dy = 16; dy >= -16; dy--) {
-                double ty = center.getY() + dy;
-                if (ty < this.level().getMinBuildHeight() || ty > this.level().getMaxBuildHeight() - 3) continue;
-                net.minecraft.core.BlockPos bp = net.minecraft.core.BlockPos.containing(tx, ty, tz);
-                if (this.level().getBlockState(bp).isSolid()
-                        && this.level().isEmptyBlock(bp.above())
-                        && this.level().isEmptyBlock(bp.above(2))) {
-                    this.getNavigation().stop();
-                    this.teleportTo(tx, bp.above().getY() + 0.01, tz);
-                    this.teleportCooldown = 20;
-                    this.invulnerableTime = 20;
-                    lookAtPos(center.getX(), center.getEyeY(), center.getZ());
-                    return;
-                }
+    public UUID encounterId() { return encounterId; }
+    public boolean isAntiCheatExit() { return retired && health!=null && health.state().mode()==CHEATED; }
+    public boolean isDeviceExit() { return retired && health!=null && health.state().mode()==DISMISSED; }
+    @Override public void onAddedToWorld() {
+        super.onAddedToWorld();
+        if (level() instanceof ServerLevel server && health==null && !resolved) {
+            if (missingEncounter) {
+                encounterId=FinaleDeaths.of(server).legacyEncounter(getUUID());
+                getPersistentData().putUUID("EncounterId",encounterId);
             }
+            boolean confirmed=FinaleDeaths.of(server).holds(this);
+            suspectDeath|=super.getHealth()<=0 || dead || deathTime>0;
+            health=new FinaleHealth(this,server,savedImmunity,confirmed || savedCurtain,savedRevision);
+            if (confirmed) setCast(new FinaleCast(FinaleSkill.CURTAIN,server.getGameTime(),getY(),List.of()));
+            reconcile();
         }
     }
-
-    /** 兜底：瞬移到自身 16 格半径内的随机地面，目的地保证上方 ≥2 格空气无窒息。 */
-    private void teleportRandomNearby() {
-        net.minecraft.util.RandomSource rng = this.random;
-        for (int attempt = 0; attempt < 32; attempt++) {
-            int dx = rng.nextInt(32) - 16;
-            int dz = rng.nextInt(32) - 16;
-            double tx = this.getX() + dx;
-            double tz = this.getZ() + dz;
-            // 从当前 Y 向上/下搜索地面
-            for (int dy = 16; dy >= -16; dy--) {
-                double ty = this.getY() + dy;
-                if (ty < this.level().getMinBuildHeight() || ty > this.level().getMaxBuildHeight() - 3) continue;
-                net.minecraft.core.BlockPos bp = net.minecraft.core.BlockPos.containing(tx, ty, tz);
-                // 脚下方块为固体，且 head 位置两格为空气
-                if (this.level().getBlockState(bp).isSolid()
-                        && this.level().isEmptyBlock(bp.above())
-                        && this.level().isEmptyBlock(bp.above(2))) {
-                    this.teleportTo(tx, bp.above().getY() + 0.01, tz);
-                    // 瞬移后进入 1 秒冷却，防止连续受击时频繁传送
-                    this.teleportCooldown = 20;
-                    // 1 秒无敌
-                    this.invulnerableTime = 20;
-                    return;
-                }
-            }
-        }
+    @Override public void onRemovedFromWorld() {
+        // Tracking can end before an unload, and a forced index detach need not run remove().
+        if (health!=null && health.departing) health.release();
+        super.onRemovedFromWorld();
     }
-
-    // ========================================================================
-    // 锁定方法（所有技能释放前由 FinaleCombatGoal 调用，防 miss）
-    // ========================================================================
-
-    /**
-     * 技能释放前只强制 Boss 面朝目标玩家，不再冻结或回拉玩家。<br>
-     * 旧逻辑会在索敌范围内反复清除玩家速度并同步位置，导致玩家无法移动或移动困难。
-     */
-    public void lockOntoPlayer(Player target) {
-        if (target == null || !target.isAlive() || target.level() != this.level()) return;
-        lookAtPos(target.getX(), target.getEyeY(), target.getZ());
-    }
-
-    /** 仅面朝某个坐标点（不冻结玩家）。 */
-    public void lookAtPos(double x, double y, double z) {
-        double dx = x - this.getX();
-        double dz = z - this.getZ();
-        double dy = y - this.getEyeY();
-        double horizontal = Math.sqrt(dx * dx + dz * dz);
-        float yaw = (float)(Math.atan2(dz, dx) * (180.0 / Math.PI)) - 90.0F;
-        float pitch = (float)(-(Math.atan2(dy, horizontal) * (180.0 / Math.PI)));
-        this.setYRot(yaw);
-        this.setXRot(pitch);
-        this.yBodyRot = yaw;
-        this.yHeadRot = yaw;
-    }
-
-    // ========================================================================
-    // 技能挑选
-    // ========================================================================
-
-    public String pickIronSpell() {
-        String[] pool = { SPELL_BLACK_HOLE, SPELL_MAGIC_MISSILE, SPELL_STARFALL,
-                          SPELL_CHAOS_FLAME, SPELL_DEATH_SMOKE, SPELL_ANNIHILATION_RAY,
-                          SPELL_DANMAKU_BARRAGE, SPELL_GLACIER_STRIKE, SPELL_EARTHQUAKE };
-        return pool[this.random.nextInt(pool.length)];
-    }
-
-    public String pickGoetyCrystal() {
-        String[] pool = { CRYSTAL_REND, CRYSTAL_CULT, CRYSTAL_CORRUPT,
-                          CRYSTAL_WITHER, CRYSTAL_BIND, CRYSTAL_SHOCK };
-        return pool[this.random.nextInt(pool.length)];
-    }
-
-    // ========================================================================
-    // 魅惑终结技
-    // ========================================================================
-
-    public void beginCharm(Player target) {
-        if (!canBeginCharmOrUltimate()) return;
-        if (target == null || !target.isAlive() || target.level() != this.level()) return;
-        if (this.getHealth() >= this.getMaxHealth() * 0.50F) {
-            target.sendSystemMessage(net.minecraft.network.chat.Component.literal("§7落幕之终焉的魅惑终结技尚未解放。"));
-            return;
+    void auditEncounter(FinaleHealth guard) {
+        if (guard!=health || resolved || retired) {
+            // Session audit only visits active encounters; these flags cannot authorize a terminal state.
+            health=guard;
+            resolved=retired=false;
+            suspectDeath=true;
         }
-        startCharmUltimateCooldown();
-        resetCharmTracking();
-        snapBossToGround();
-        this.charmedTarget = target;
-        randomizeCastAnimation();
-        setAttackState(STATE_CHARM);
-        setAttackTick(0);
-        this.setInvulnerable(false);
-        this.getNavigation().stop();
-        this.setDeltaMovement(Vec3.ZERO);
-        teleportFacingTarget(target);
-        spawnCastBurst(target, 3);
-        target.sendSystemMessage(net.minecraft.network.chat.Component.literal("§5落幕之终焉正在魅惑你，3秒后将释放终结技！"));
-        // 终结技前 5 秒：只给魅惑目标开启黑白滤镜，命中后由服务器广播关闭。
-        if (target instanceof ServerPlayer serverPlayer) {
-            com.endsustain.network.EndSustainNetwork.sendUltimateFilterStart(serverPlayer);
-        }
+        if (guard.detached || super.getHealth()<=0) suspectDeath=true;
+        if (suspectDeath || unconfirmedDeath() || guard.pendingReview()!=0)
+            permit(guard.detached || unconfirmedDeath() ? DEATH_REQUEST : UNAUTHORIZED,0);
     }
-
-    private void tickCharm(int tick) {
-        Player target = this.charmedTarget;
-        this.setInvulnerable(false);
-        this.getNavigation().stop();
-        this.setDeltaMovement(Vec3.ZERO);
-        this.hurtMarked = true;
-        if (target == null || !target.isAlive()) {
-            setAttackState(STATE_IDLE);
-            setAttackTick(0);
-            this.charmedTarget = null;
-            this.setInvulnerable(false);
-            broadcastUltimateFilterEnd();
-            return;
-        }
-        teleportFacingTarget(target);
-        if (tick >= 60) {
-            this.charmedTarget = null;
-            setAttackState(STATE_IDLE);
-            setAttackTick(0);
-            startUltimateSequence(target);
-        }
+    public final boolean hasRefundAuthority() {
+        return isAntiCheatExit() && health.tracked() && (health.detached || !isRemoved()
+                && ((ServerLevel)level()).getEntity(getUUID())==this);
     }
-
-    private void snapBossToGround() {
-        net.minecraft.core.BlockPos start = this.blockPosition();
-        for (int y = start.getY(); y >= this.level().getMinBuildHeight(); y--) {
-            net.minecraft.core.BlockPos ground = new net.minecraft.core.BlockPos(start.getX(), y - 1, start.getZ());
-            net.minecraft.core.BlockPos feet = new net.minecraft.core.BlockPos(start.getX(), y, start.getZ());
-            net.minecraft.core.BlockPos head = feet.above();
-            if (this.level().getBlockState(ground).isSolid()
-                    && this.level().isEmptyBlock(feet)
-                    && this.level().isEmptyBlock(head)) {
-                this.getNavigation().stop();
-                this.setDeltaMovement(Vec3.ZERO);
-                this.teleportTo(feet.getX() + 0.5D, feet.getY() + 0.01D, feet.getZ() + 0.5D);
-                this.fallDistance = 0.0F;
-                this.hurtMarked = true;
-                return;
-            }
+    @Override public float getHealth() { return health==null ? super.getHealth() : health.state().hp(); }
+    @Override public double getAttributeValue(Attribute attribute) {
+        if (attribute==Attributes.MAX_HEALTH) {
+            if (health!=null) return health.state().max();
+            // RangedAttribute.getValue() 会把最大生命夹到属性上限（原版 1024，AttributeFix 为 100 万），
+            // 账本建立前用未夹取的 baseValue 兜底，避免 1.2 亿被夹成 100 万。
+            var attributes=this.getAttributes();
+            var instance=attributes==null ? null : attributes.getInstance(Attributes.MAX_HEALTH);
+            double base=instance==null ? 0 : instance.getBaseValue();
+            double value=super.getAttributeValue(attribute);
+            return base>value ? base : value;
         }
+        return super.getAttributeValue(attribute);
     }
-
-    // ======================== 虚空回拉 ========================
-
-    /** 低于该高度视为坠入虚空，强制回拉。 */
-    private static final double VOID_Y_THRESHOLD = -64.0D;
-
-    private void enforceMinimumHeight() {
-        Level level = this.level();
-        int startX = this.blockPosition().getX();
-        int startZ = this.blockPosition().getZ();
-        // 以当前列为中心，半径 0/4/8/12/16 螺旋搜索最近的地面
-        for (int ring = 0; ring <= 16; ring += 4) {
-            if (ring == 0) {
-                if (trySnapFromVoid(startX, startZ)) return;
-            } else {
-                for (int off = -ring; off <= ring; off += 4) {
-                    if (trySnapFromVoid(startX + off, startZ - ring)) return;
-                    if (trySnapFromVoid(startX + off, startZ + ring)) return;
-                    if (trySnapFromVoid(startX - ring, startZ + off)) return;
-                    if (trySnapFromVoid(startX + ring, startZ + off)) return;
-                }
-            }
-        }
-        // 兜底：附近找不到地面时，传送到最近可索敌玩家上方 2 格
-        Player nearest = findNearestPlayerInFollowRange();
-        if (nearest == null && level instanceof ServerLevel server) {
-            nearest = server.getEntitiesOfClass(Player.class, this.getBoundingBox().inflate(128.0D),
-                            p -> p.isAlive() && isAttackableGameMode(p))
-                    .stream().min(java.util.Comparator.comparingDouble(this::distanceToSqr)).orElse(null);
-        }
-        if (nearest != null) {
-            landFromVoid(nearest.getX(), nearest.getY() + 2.0D, nearest.getZ());
-            return;
-        }
-        // 最终兜底：世界出生点上方地面
-        BlockPos spawn = level.getSharedSpawnPos();
-        BlockPos hm = level.getHeightmapPos(
-                net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, spawn);
-        landFromVoid(hm.getX() + 0.5D, hm.getY() + 1.0D, hm.getZ() + 0.5D);
+    @Override public void setHealth(float value) {
+        if (health==null) super.setHealth(value); // construction, initial load and clients only
+        else rejectHealthWrite(value);
     }
-
-    /** 尝试把 Boss 传送到 (x,z) 列的最高实心方块顶面（须有 2 格空气），成功返回 true。 */
-    private boolean trySnapFromVoid(int x, int z) {
-        Level level = this.level();
-        BlockPos hm = level.getHeightmapPos(
-                net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, new BlockPos(x, 0, z));
-        int topY = hm.getY();
-        if (topY <= level.getMinBuildHeight() || topY >= level.getMaxBuildHeight() - 2) return false;
-        BlockPos feet = hm.above();
-        if (!level.isEmptyBlock(feet) || !level.isEmptyBlock(feet.above())) return false;
-        landFromVoid(x + 0.5D, feet.getY() + 0.01D, z + 0.5D);
+    public boolean rejectHealthWrite(float value) {
+        if (health==null) return false;
+        if (publishing && value==health.state().hp()
+                && level() instanceof ServerLevel server && server.getServer().isSameThread()) return false;
+        // External health edits (setHealth / synched data / NBT / heal): the ledger projection
+        // stays the only writer. Within 50% of max HP the recorded HP is written back silently;
+        // beyond 50% the ledger treats the edit as cheating.
+        healthEdit(value-health.state().hp());
         return true;
     }
-
-    /** 虚空回拉落地：清速度、清摔落伤害并标记位置同步。 */
-    private void landFromVoid(double x, double y, double z) {
-        this.getNavigation().stop();
-        this.setDeltaMovement(Vec3.ZERO);
-        this.teleportTo(x, y, z);
-        this.fallDistance = 0.0F;
-        this.hurtMarked = true;
+    /** 外部改血幅度：≤50% 最大生命仅回写账本血量，>50%（或非有限）交由账本按作弊处理。 */
+    private void healthEdit(float delta) {
+        if (health==null || retired || resolved) return;
+        if (!(level() instanceof ServerLevel server) || !server.getServer().isSameThread()) return;
+        float magnitude=Math.abs(delta);
+        if (!Float.isFinite(magnitude) || magnitude>health.state().max()*0.5f)
+            permit(UNAUTHORIZED, magnitude);
+        else writeBack();
     }
-
-    private void teleportFacingTarget(Player target) {
-        double dx = target.getX() - this.getX();
-        double dz = target.getZ() - this.getZ();
-        double dy = target.getEyeY() - this.getEyeY();
-        double horizontal = Math.sqrt(dx * dx + dz * dz);
-        float yaw = (float)(Math.atan2(dz, dx) * (180.0D / Math.PI)) - 90.0F;
-        float pitch = (float)(-(Math.atan2(dy, horizontal) * (180.0D / Math.PI)));
-        this.getNavigation().stop();
-        this.setDeltaMovement(Vec3.ZERO);
-        this.absMoveTo(this.getX(), this.getY(), this.getZ(), yaw, pitch);
-        this.setYRot(yaw);
-        this.setXRot(pitch);
-        this.yBodyRot = yaw;
-        this.yHeadRot = yaw;
-        this.hurtMarked = true;
+    /** 把账本记录的血量回写实体，覆盖外部写入或超过限伤的伤害。 */
+    private void writeBack() { if (health!=null && !retired && !resolved) publish(); }
+    public final void reportDeathAttempt() { if (health!=null && !resolved && !retired) suspectDeath=true; }
+    boolean unconfirmedDeath() { return health!=null && !resolved && (suspectDeath || dead || deathTime>0); }
+    private void inspectLoad(CompoundTag tag) {
+        if (tag.contains("Health")) rejectHealthWrite(tag.getFloat("Health"));
+        if (tag.getShort("DeathTime")>0 || tag.getBoolean("FinaleCurtain") && !ending) reportDeathAttempt();
     }
-
-    private void finalizeCombatDeath() {
-        if (combatDeathTailResolved) return;
-        combatDeathTailResolved = true;
-        combatDeathTailStarted = false;
-        TrueKillUtil.cancelPending(this);
-        getPersistentData().remove(TrueKillUtil.TERMINAL_STATE_KEY);
-        getPersistentData().putBoolean("EndsustainCombatDeathFinalizing", true);
-        broadcastUltimateFilterEnd();
-        if (this.level() instanceof ServerLevel server) {
-            // 快照遍历：discard 会修改 ServerLevel 底层实体集合，避免并发修改异常
-            new java.util.ArrayList<>(server.getEntities(this, this.getBoundingBox().inflate(96.0D),
-                    entity -> entity.getTags().contains("endsustain_tail_kill_star_arrow")))
-                    .forEach(Entity::discard);
-        }
-        super.die(combatDeathSource != null ? combatDeathSource : this.damageSources().fellOutOfWorld());
+    private void publish() {
+        health.restoreMax();
+        if (super.getHealth()==getHealth()) return;
+        publishing=true;
+        try { super.setHealth(getHealth()); }
+        finally { publishing=false; }
     }
-
-    private void tickStarArrowTrueKill() {
-        if (!(this.level() instanceof ServerLevel server)) return;
-        if (combatDeathTailStarted && !combatDeathTailResolved
-                && starStrikeDomainCenter != null && starStrikeDomainTicks <= 0) {
-            finalizeCombatDeath();
-            return;
-        }
-        if (this.starStrikeDomainCenter == null || this.starStrikeDomainTicks-- <= 0) {
-            this.starStrikeDomainCenter = null;
-            return;
-        }
-        EntityType<?> starArrowType = ForgeRegistries.ENTITY_TYPES.getValue(new ResourceLocation("revelationfix", "star_arrow"));
-        if (starArrowType == null) return;
-
-        java.util.List<net.minecraft.world.entity.Entity> starArrows = new java.util.ArrayList<>(
-                server.getEntities(
-                        this,
-                        this.getBoundingBox().inflate(96.0D),
-                        entity -> entity.isAlive()
-                                && entity.getType() == starArrowType
-                                && entity.getTags().contains("endsustain_tail_kill_star_arrow")
-                ));
-        if (starArrows.isEmpty()) return;
-
-        // 快照遍历：forceKill 触发玩家死亡流程时，PlayerList 的共享玩家列表可能被同步修改
-        for (Player player : new java.util.ArrayList<>(server.players())) {
-            if (!player.isAlive() || player.level() != this.level()) continue;
-            double domainX = player.getX() - this.starStrikeDomainCenter.x;
-            double domainZ = player.getZ() - this.starStrikeDomainCenter.z;
-            if (domainX * domainX + domainZ * domainZ > 20.0D * 20.0D) continue;
-            for (net.minecraft.world.entity.Entity starArrow : starArrows) {
-                double auraX = player.getX() - starArrow.getX();
-                double auraY = player.getY() - starArrow.getY();
-                double auraZ = player.getZ() - starArrow.getZ();
-                if (auraX * auraX + auraY * auraY + auraZ * auraZ <= 3.0D * 3.0D) {
-                    com.endsustain.EndSustain.LOGGER.info(
-                            "[终焉维系] 星辰矢 3 格球形强杀领域命中玩家：{}，箭体坐标={}",
-                            player.getGameProfile().getName(), starArrow.position());
-                    TrueKillUtil.forceKill(player, this.damageSources().fellOutOfWorld(), this,
-                            (float) Integer.MAX_VALUE, false);
-                    starArrow.discard();
-                    break;
-                }
-            }
-        }
+    int officialStage() { return officialPhase; }
+    void applyOfficialStage(int stage) {
+        officialPhase=stage;
+        getPersistentData().putBoolean("EndsustainRitualFight",true);
+        getPersistentData().putBoolean("EndsustainOfficialEnteredNether",stage>=1);
+        getPersistentData().putBoolean("EndsustainOfficialEnteredOverworld",stage>=2);
     }
-
-    // ========================================================================
-    // 无条件被动：末影水晶 / 重生锚爆破
-    // ========================================================================
-
-    private void tickPassiveCrystalAnchorAttack() {
-        if (this.passiveCrystalAnchorCooldown > 0) {
-            this.passiveCrystalAnchorCooldown--;
-            return;
-        }
-        if (!(this.level() instanceof ServerLevel server)) return;
-        LivingEntity target = findPassiveExplosionTarget();
-        if (target == null) return;
-        this.passiveCrystalAnchorCooldown = 40;
-        spawnAndDetonateEndCrystal(server, target);
+    UUID deathRecipient() {
+        if (deathSource!=null && deathSource.getEntity() instanceof ServerPlayer p) return p.getUUID();
+        return lastHurtByPlayer!=null ? lastHurtByPlayer.getUUID() : savedKiller==null ? NONE : savedKiller;
     }
-
-    @Nullable
-    private LivingEntity findPassiveExplosionTarget() {
-        var box = this.getBoundingBox().inflate(16.0D);
-        java.util.List<LivingEntity> living = this.level().getEntitiesOfClass(LivingEntity.class, box,
-                e -> isValidBossTarget(e) && !(e instanceof Player));
-        if (living.isEmpty()) return null;
-        living.sort(java.util.Comparator.comparingDouble(this::distanceToSqr));
-        return living.get(0);
+    public final boolean claimProgress(DamageSource source) { return permitsDeathEvent(source) && settlement.claimProgress(); }
+    public final boolean deliverRewards(DamageSource source,ServerPlayer player,List<net.minecraft.world.item.ItemStack> rewards) {
+        if (!permitsDeathEvent(source) || !settlement.enterDelivery() || rewards.isEmpty() || player.hasDisconnected()) return false;
+        var list=new net.minecraft.nbt.ListTag();
+        for (var stack:rewards) list.add(stack.save(new CompoundTag()));
+        return FinaleClaims.reward(((ServerLevel)level()).getServer(),health.binding,player.getUUID(),list,() -> {
+            getPersistentData().putBoolean("EndsustainDropsGranted",true);
+            for (var stack:rewards) player.getInventory().placeItemBackInInventory(stack.copy());
+            player.inventoryMenu.broadcastChanges();
+            return true;
+        });
     }
-
-    private void spawnAndDetonateEndCrystal(ServerLevel server, LivingEntity target) {
-        double angle = this.random.nextDouble() * Math.PI * 2.0D;
-        double radius = 1.5D + this.random.nextDouble() * 2.5D;
-        double x = target.getX() + Math.cos(angle) * radius;
-        double z = target.getZ() + Math.sin(angle) * radius;
-        double y = target.getY() + 1.0D;
-        server.sendParticles(net.minecraft.core.particles.ParticleTypes.END_ROD,
-                x, y, z, 24, 0.3D, 0.3D, 0.3D, 0.08D);
-        for (int i = 0; i < 24; i++) {
-            double ringAngle = Math.PI * 2.0D * i / 24.0D + this.tickCount * 0.08D;
-            double ringRadius = 2.4D;
-            double px = x + Math.cos(ringAngle) * ringRadius;
-            double pz = z + Math.sin(ringAngle) * ringRadius;
-            server.sendParticles(i % 2 == 0 ? ParticleTypes.REVERSE_PORTAL : ParticleTypes.END_ROD,
-                    px, y + 0.25D + Math.sin(ringAngle * 2.0D) * 0.15D, pz,
-                    1, 0.0D, 0.02D, 0.0D, 0.0D);
-        }
-        // 生物破坏关闭：NONE 只造成实体伤害与击退，不破坏任何方块
-        server.explode(this, x, y, z, 4.0F, Level.ExplosionInteraction.NONE);
-    }
-
-    // ========================================================================
-    // 技能施放入口
-    // ========================================================================
-
-    private void spawnCastBurst(Player target, int style) {
-        if (!(this.level() instanceof ServerLevel server)) return;
-        double y = this.getY() + this.getBbHeight() * 0.55D;
-        var primary = style == 1 ? net.minecraft.core.particles.ParticleTypes.SOUL_FIRE_FLAME
-                : style == 2 ? net.minecraft.core.particles.ParticleTypes.CRIT
-                : style == 3 ? net.minecraft.core.particles.ParticleTypes.HEART
-                : net.minecraft.core.particles.ParticleTypes.WITCH;
-        server.sendParticles(primary, this.getX(), y, this.getZ(),
-                style == 4 ? 60 : 20, 1.0D, 0.75D, 1.0D, 0.08D);
-        server.sendParticles(net.minecraft.core.particles.ParticleTypes.REVERSE_PORTAL,
-                this.getX(), y, this.getZ(), style == 4 ? 90 : 30,
-                style == 4 ? 2.8D : 1.25D, 0.9D, style == 4 ? 2.8D : 1.25D, 0.18D);
-        server.sendParticles(net.minecraft.core.particles.ParticleTypes.END_ROD,
-                this.getX(), y + 0.35D, this.getZ(), style == 4 ? 45 : 14,
-                0.8D, 1.0D, 0.8D, 0.06D);
-        if (target != null) {
-            Vec3 from = this.getEyePosition();
-            Vec3 delta = target.getEyePosition().subtract(from);
-            for (int i = 1; i <= 10; i++) {
-                Vec3 point = from.add(delta.scale(i / 11.0D));
-                server.sendParticles(net.minecraft.core.particles.ParticleTypes.ENCHANT,
-                        point.x, point.y, point.z, 1, 0.08D, 0.08D, 0.08D, 0.0D);
-            }
-        }
-    }
-
-    private void spawnCastingAuraParticles(int state) {
-        if (!(this.level() instanceof ServerLevel server)) return;
-        double angle = this.tickCount * 0.42D;
-        double radius = state >= STATE_ULT_RAISE && state <= STATE_ULT_SHEATHE ? 2.2D : 1.15D;
-        for (int i = 0; i < 3; i++) {
-            double a = angle + Math.PI * 2.0D * i / 3.0D;
-            double x = this.getX() + Math.cos(a) * radius;
-            double z = this.getZ() + Math.sin(a) * radius;
-            double y = this.getY() + 0.55D + (i % 2) * 0.55D;
-            server.sendParticles(i % 2 == 0 ? net.minecraft.core.particles.ParticleTypes.WITCH
-                            : net.minecraft.core.particles.ParticleTypes.REVERSE_PORTAL,
-                    x, y, z, 1, 0.03D, 0.05D, 0.03D, 0.01D);
-        }
-    }
-
-    /** 施放铁魔法法术 —— 优先调用 Iron's Spellbooks 原版 API。 */
-    public void castIronSpell(Player target, String spellId) {
-        this.currentCastingSpell = spellId;
-        this.magicMissileBarrageTarget = SPELL_MAGIC_MISSILE.equals(spellId) ? target : null;
-        randomizeCastAnimation();
-        setAttackState(STATE_CASTING);
-        setAttackTick(0);
-        lookAtPos(target.getX(), target.getEyeY(), target.getZ());
-        spawnCastBurst(target, 0);
-
-        if (SPELL_MAGIC_MISSILE.equals(spellId)) {
-            // 魔法飞弹为连续弹幕：后续由 aiStep 每 tick 发射，持续 10 秒。
-            fireMagicMissileBarrageTick(target, 0);
-            return;
-        }
-
-        if (SPELL_DANMAKU_BARRAGE.equals(spellId)) {
-            castDanmakuBarrage(target);
-            return;
-        }
-
-        if (SPELL_GLACIER_STRIKE.equals(spellId)) {
-            castGlacierStrike(target);
-            return;
-        }
-
-        if (SPELL_EARTHQUAKE.equals(spellId)) {
-            castEarthquake(target);
-            return;
-        }
-
-        if (SPELL_STARFALL.equals(spellId)) {
-            // Iron's Spellbooks 的星海落瀑在部分环境中只显示目标区域，不生成实际降落伤害实体。
-            // 因此无论原 API 是否成功，都额外生成一批原生下落法术实体作为可靠伤害补偿。
-            com.endsustain.compat.irons.IronsSpellbooksCompat.castSpell(this, target, spellId);
-            spawnStarfallMeteors(target);
-            return;
-        }
-
-        // 尝试 Iron's Spellbooks 真实法术
-        if (com.endsustain.compat.irons.IronsSpellbooksCompat.castSpell(this, target, spellId)) {
-            return;
-        }
-        // 降级：原生弹射物
-        if (this.level() instanceof ServerLevel server) {
-            spawnSpellProjectile(target, spellDamage(spellId));
-            server.playSound(null, this.getX(), this.getY(), this.getZ(),
-                    net.minecraft.sounds.SoundEvents.EVOKER_CAST_SPELL,
-                    this.getSoundSource(), 2.0F, 0.8F + this.random.nextFloat() * 0.4F);
-        }
-    }
-
-    private void castDanmakuBarrage(Player target) {
-        if (!(this.level() instanceof ServerLevel) || target == null || !target.isAlive()) return;
-        try {
-            Class<?> shootClass = Class.forName(
-                    "com.github.tartaricacid.touhoulittlemaid.entity.projectile.DanmakuShoot");
-            Class<?> colorClass = Class.forName(
-                    "com.github.tartaricacid.touhoulittlemaid.entity.projectile.DanmakuColor");
-            Class<?> typeClass = Class.forName(
-                    "com.github.tartaricacid.touhoulittlemaid.entity.projectile.DanmakuType");
-            Object shoot = shootClass.getMethod("create").invoke(null);
-            Object purple = java.lang.Enum.valueOf((Class) colorClass, "PURPLE");
-            Object bigBall = java.lang.Enum.valueOf((Class) typeClass, "BIG_BALL");
-            shootClass.getMethod("setWorld", Level.class).invoke(shoot, this.level());
-            shootClass.getMethod("setThrower", LivingEntity.class).invoke(shoot, this);
-            shootClass.getMethod("setTarget", LivingEntity.class).invoke(shoot, target);
-            shootClass.getMethod("setColor", colorClass).invoke(shoot, purple);
-            shootClass.getMethod("setType", typeClass).invoke(shoot, bigBall);
-            shootClass.getMethod("setDamage", float.class).invoke(shoot, 1000.0F);
-            shootClass.getMethod("setVelocity", float.class).invoke(shoot, 1.8F);
-            shootClass.getMethod("setInaccuracy", float.class).invoke(shoot, 0.0F);
-            shootClass.getMethod("setGravity", float.class).invoke(shoot, 0.0F);
-            shootClass.getMethod("setFanNum", int.class).invoke(shoot, 4);
-            shootClass.getMethod("setYawTotal", double.class).invoke(shoot, 12.0D);
-            shootClass.getMethod("fanShapedShot").invoke(shoot);
-            if (this.level() instanceof ServerLevel server) {
-                server.sendParticles(ParticleTypes.WITCH, this.getX(), this.getEyeY(), this.getZ(),
-                        32, 0.6D, 0.45D, 0.6D, 0.12D);
-                server.playSound(null, this.blockPosition(), SoundEvents.EVOKER_CAST_SPELL,
-                        this.getSoundSource(), 1.8F, 1.25F);
-            }
-        } catch (Throwable exception) {
-            com.endsustain.EndSustain.LOGGER.warn("车万女仆弹幕攻击调用失败", exception);
-        }
-    }
-
-    private void castGlacierStrike(Player target) {
-        if (!(this.level() instanceof ServerLevel server) || target == null || !target.isAlive()) return;
-        try {
-            Class<?> glacierClass = Class.forName(
-                    "com.rinko1231.peyroscythe.spellentity.ice.GlacierIceBlockProjectile");
-            Object created = glacierClass
-                    .getConstructor(Level.class, LivingEntity.class, LivingEntity.class)
-                    .newInstance(server, this, target);
-            if (!(created instanceof Entity glacier)) return;
-            glacier.setPos(target.getX(), target.getY() + 20.0D, target.getZ());
-            glacier.setDeltaMovement(0.0D, -2.4D, 0.0D);
-            if (glacier instanceof net.minecraft.world.entity.projectile.Projectile projectile) {
-                projectile.setOwner(this);
-            }
-            glacierClass.getMethod("setScaleFactor", float.class).invoke(glacier, 2.0F);
-            glacier.hurtMarked = true;
-            server.addFreshEntity(glacier);
-            server.sendParticles(ParticleTypes.SNOWFLAKE, target.getX(), target.getY() + 12.0D,
-                    target.getZ(), 80, 2.0D, 7.0D, 2.0D, 0.08D);
-            server.playSound(null, target.blockPosition(), SoundEvents.GLASS_BREAK,
-                    this.getSoundSource(), 2.0F, 0.55F);
-        } catch (Throwable exception) {
-            com.endsustain.EndSustain.LOGGER.warn("PeyroScythe 冰山撞击调用失败", exception);
-        }
-    }
-
-    private void castEarthquake(Player target) {
-        if (!(this.level() instanceof ServerLevel server) || target == null || !target.isAlive()) return;
-        try {
-            Class<?> earthquakeClass = Class.forName(
-                    "io.redspace.ironsspellbooks.entity.spells.EarthquakeAoe");
-            Object created = earthquakeClass.getConstructor(Level.class).newInstance(server);
-            if (!(created instanceof Entity earthquake)) return;
-            earthquake.setPos(target.getX(), target.getY(), target.getZ());
-            if (earthquake instanceof net.minecraft.world.entity.projectile.Projectile projectile) {
-                projectile.setOwner(this);
-            }
-            earthquakeClass.getMethod("setDamage", float.class).invoke(earthquake, 80.0F);
-            earthquakeClass.getMethod("setRadius", float.class).invoke(earthquake, 8.0F);
-            earthquakeClass.getMethod("setDuration", int.class).invoke(earthquake, 100);
-            earthquakeClass.getMethod("setEffectDuration", int.class).invoke(earthquake, 80);
-            earthquakeClass.getMethod("setSlownessAmplifier", int.class).invoke(earthquake, 3);
-            server.addFreshEntity(earthquake);
-        } catch (Throwable exception) {
-            com.endsustain.EndSustain.LOGGER.warn("Iron's Spellbooks 地震调用失败", exception);
-        }
-    }
-
-    /** 施放诡厄巫法聚晶 —— 优先调用 Goety 原版 API。 */
-    public void castGoetyCrystal(Player target, String crystalId) {
-        this.currentCastingSpell = crystalId;
-        randomizeCastAnimation();
-        setAttackState(STATE_CASTING);
-        setAttackTick(0);
-        lookAtPos(target.getX(), target.getEyeY(), target.getZ());
-        spawnCastBurst(target, 1);
-
-        // 尝试 Goety 真实聚晶
-        if (com.endsustain.compat.goety.GoetyCompat.castCrystal(this, target, crystalId)) {
-            return;
-        }
-        // 降级：原生弹射物
-        if (this.level() instanceof ServerLevel server) {
-            spawnSpellProjectile(target, 10.0F);
-            server.playSound(null, this.getX(), this.getY(), this.getZ(),
-                    net.minecraft.sounds.SoundEvents.WARDEN_SONIC_BOOM,
-                    this.getSoundSource(), 1.5F, 0.6F + this.random.nextFloat() * 0.4F);
-        }
-    }
-
-    private float spellDamage(String spellId) {
-        return switch (spellId) {
-            case SPELL_BLACK_HOLE -> 12.0F;
-            case SPELL_MAGIC_MISSILE -> 6.0F;
-            case SPELL_STARFALL -> 18.0F;
-            case SPELL_CHAOS_FLAME -> 14.0F;
-            case SPELL_DEATH_SMOKE -> 10.0F;
-            case SPELL_ANNIHILATION_RAY -> 35.0F;
-            default -> 8.0F;
-        };
-    }
-
-    // =========== 降级弹射物 ===========
-
-    private void clearOwnedBlackHoles() {
-        if (!(this.level() instanceof ServerLevel server)) return;
-        var box = this.getBoundingBox().inflate(96.0D);
-        for (net.minecraft.world.entity.Entity entity : server.getEntities(this, box,
-                e -> "io.redspace.ironsspellbooks.entity.spells.black_hole.BlackHole".equals(e.getClass().getName()))) {
-            if (entity instanceof net.minecraft.world.entity.projectile.Projectile projectile) {
-                net.minecraft.world.entity.Entity owner = projectile.getOwner();
-                if (owner != null && owner != this) continue;
-            }
-            entity.discard();
-        }
-    }
-
-    private void fireMagicMissileBarrageTick(Player target, int tick) {
-        if (!(this.level() instanceof ServerLevel server)) return;
-        if (!target.isAlive()) return;
-        target.invulnerableTime = 0;
-        // 魔法飞弹要求 20 发/秒；现在每次技能按 3 重释放处理，因此每 tick 同时发射 3 发。
-        for (int i = 0; i < 3; i++) {
-            if (!com.endsustain.compat.irons.IronsSpellbooksCompat.castSpell(this, target, SPELL_MAGIC_MISSILE)) {
-                spawnSpellProjectile(target, spellDamage(SPELL_MAGIC_MISSILE));
-            }
-        }
-        if (tick % 10 == 0) {
-            server.playSound(null, this.getX(), this.getY(), this.getZ(),
-                    net.minecraft.sounds.SoundEvents.EVOKER_CAST_SPELL,
-                    this.getSoundSource(), 1.2F, 1.35F + this.random.nextFloat() * 0.25F);
-        }
-    }
-
-    private void spawnStarfallMeteors(Player target) {
-        if (!(this.level() instanceof ServerLevel server)) return;
-        float damage = spellDamage(SPELL_STARFALL);
-        for (int i = 0; i < 12; i++) {
-            double angle = this.random.nextDouble() * Math.PI * 2.0D;
-            double radius = this.random.nextDouble() * 5.5D;
-            double x = target.getX() + Math.cos(angle) * radius;
-            double z = target.getZ() + Math.sin(angle) * radius;
-            double y = target.getY() + 18.0D + this.random.nextDouble() * 8.0D;
-            SpellProjectile meteor = new SpellProjectile(this.level(), this, null, damage, 3.0F);
-            meteor.setPos(x, y, z);
-            Vec3 fall = new Vec3(target.getX() - x, target.getY() + 0.5D - y, target.getZ() - z)
-                    .normalize()
-                    .scale(1.6D + this.random.nextDouble() * 0.45D)
-                    .add(0.0D, -0.75D, 0.0D);
-            meteor.setDeltaMovement(fall);
-            this.level().addFreshEntity(meteor);
-        }
-        server.playSound(null, target.getX(), target.getY(), target.getZ(),
-                net.minecraft.sounds.SoundEvents.GENERIC_EXPLODE,
-                this.getSoundSource(), 1.8F, 0.65F + this.random.nextFloat() * 0.2F);
-        server.sendParticles(net.minecraft.core.particles.ParticleTypes.END_ROD,
-                target.getX(), target.getY() + 1.0D, target.getZ(),
-                60, 5.5D, 0.2D, 5.5D, 0.05D);
-    }
-
-    private void spawnSpellProjectile(Player target, float damage) {
-        if (!(this.level() instanceof ServerLevel)) return;
-        SpellProjectile proj = new SpellProjectile(this.level(), this, target, damage);
-        proj.setPos(this.getX(), this.getEyeY() - 0.3, this.getZ());
-        proj.setDeltaMovement(target.getEyePosition().subtract(proj.position()).normalize().scale(0.8));
-        this.level().addFreshEntity(proj);
-    }
-
-    /** 投掷制导终焉之刃。 */
-    public void throwEndsustainBlade(Player target) {
-        setAttackState(STATE_THROW_BLADE);
-        setAttackTick(0);
-        if (!(this.level() instanceof ServerLevel)) return;
-        lookAtPos(target.getX(), target.getEyeY(), target.getZ());
-        spawnCastBurst(target, 2);
-        EndsustainBladeEntity blade = new EndsustainBladeEntity(this.level(), this, target);
-        blade.shootFromRotation(this, this.getXRot(), this.getYRot(), 0.0F, 2.8F, 0.0F);
-        this.level().addFreshEntity(blade);
-    }
-
-    // ========================================================================
-    // 必杀技
-    // ========================================================================
-
-    public boolean canBeginCharmOrUltimate() {
-        return this.ultimateCooldown <= 0;
-    }
-
-    private void startCharmUltimateCooldown() {
-        this.ultimateCooldown = ULTIMATE_COOLDOWN_TICKS;
-    }
-
-    public void beginUltimate(Player target) {
-        beginCharm(target);
-    }
-
-    private void startUltimateSequence(Player target) {
-        this.ultTarget = target;
-        this.ultLockedPos = target.position();
-        this.ultEntryPos = this.position();
-        Vec3 across = this.ultLockedPos.subtract(this.ultEntryPos);
-        if (across.lengthSqr() < 1.0E-4D) across = Vec3.directionFromRotation(0.0F, this.getYRot());
-        this.ultExitPos = this.ultLockedPos.add(across.normalize().scale(Math.max(5.0D, across.length())));
-        this.ultDamagePending = false;
-        setAttackState(STATE_ULT_RAISE);
-        setAttackTick(0);
-        this.bossEvent.setColor(BossEvent.BossBarColor.RED);
-        this.setInvulnerable(true);
-        if (this.level() instanceof ServerLevel server) {
-            com.endsustain.combat.TimeStopManager.begin(server, this, 80);
-        }
-        spawnCastBurst(target, 4);
-    }
-
-    private void tickUltimate() {
-        int state = getAttackState();
-        int tick  = getAttackTick();
-        switch (state) {
-            case STATE_ULT_RAISE   -> tickUltRaise(tick);
-            case STATE_ULT_DASH    -> tickUltDash(tick);
-            case STATE_ULT_SHEATHE -> tickUltSheathe(tick);
-            default -> {
-                if (this.ultTarget != null || this.ultDamagePending) {
-                    if (this.level() instanceof ServerLevel server) {
-                        com.endsustain.combat.TimeStopManager.end(server);
-                    }
-                    this.ultDamagePending = false;
-                    this.ultTarget = null;
-                    this.ultLockedPos = null;
-                    this.ultEntryPos = null;
-                    this.ultExitPos = null;
-                    resetCharmTracking();
-                    this.setInvulnerable(false);
-                    this.bossEvent.setColor(BossEvent.BossBarColor.PURPLE);
-                    broadcastUltimateFilterEnd();
-                }
-            }
-        }
-    }
-
-    /** 广播关闭黑白滤镜（终结技命中或流程中断时调用，幂等）。 */
-    private void broadcastUltimateFilterEnd() {
-        if (this.level() instanceof ServerLevel server) {
-            com.endsustain.network.EndSustainNetwork.broadcastUltimateFilterEnd(server);
-        }
-    }
-
-    private void tickUltRaise(int tick) {
-        if (this.ultLockedPos == null || this.ultEntryPos == null || this.ultExitPos == null) {
-            setAttackState(STATE_IDLE);
-            setAttackTick(0);
-            this.ultTarget = null;
-            this.setInvulnerable(false);
-            this.bossEvent.setColor(BossEvent.BossBarColor.PURPLE);
-            broadcastUltimateFilterEnd();
-            return;
-        }
-        lookAtLockedPos();
-        if (tick >= 30) {
-            setAttackState(STATE_ULT_DASH);
-            setAttackTick(0);
-        } else { setAttackTick(tick + 1); }
-    }
-
-    private void tickUltDash(int tick) {
-        if (this.ultEntryPos == null || this.ultLockedPos == null || this.ultExitPos == null) {
-            setAttackState(STATE_IDLE);
-            setAttackTick(0);
-            broadcastUltimateFilterEnd();
-            return;
-        }
-        lookAtLockedPos();
-        float progress = Math.min(1.0F, tick / 12.0F);
-        Vec3 path = this.ultExitPos.subtract(this.ultEntryPos);
-        Vec3 next = this.ultEntryPos.add(path.scale(progress));
-        this.teleportTo(next.x, next.y, next.z);
-        this.setDeltaMovement(Vec3.ZERO);
-        this.hurtMarked = true;
-        if (!this.ultDamagePending && progress >= 0.5F) {
-            this.ultDamagePending = true;
-            applyTrueDamage();
-            // 终结技命中：立即结束黑白滤镜
-            broadcastUltimateFilterEnd();
-            if (this.level() instanceof ServerLevel server) {
-                com.endsustain.network.EndSustainNetwork.sendScreenTear(
-                        server, this.ultLockedPos, 48.0D, 16);
-                server.sendParticles(ParticleTypes.REVERSE_PORTAL,
-                        this.ultLockedPos.x, this.ultLockedPos.y + 1.0D, this.ultLockedPos.z,
-                        140, 1.8D, 1.2D, 1.8D, 0.22D);
-            }
-        }
-        if (progress >= 1.0F) {
-            setAttackState(STATE_ULT_SHEATHE);
-            setAttackTick(0);
+    void restoreProjection() {
+        publish();
+        if (health.state().mode()==CURTAIN) {
+            FinaleDeaths.of((ServerLevel)level()).record(this);
+            if (ending) setCast(new FinaleCast(FinaleSkill.CURTAIN,level().getGameTime()-health.progress(),getY(),List.of()));
         } else {
-            setAttackTick(tick + 1);
+            FinaleDeaths.of((ServerLevel)level()).forget(this);
+            if (getTailKillDoom()) setCast(FinaleCast.IDLE);
         }
     }
-
-    private void tickUltSheathe(int tick) {
-        this.setDeltaMovement(Vec3.ZERO);
-        if (tick >= 8) {
-            this.ultDamagePending = true;
-            setAttackState(STATE_IDLE);
-            setAttackTick(0);
-        } else { setAttackTick(tick + 1); }
+    // Restored terminal decisions are not a new die() or a new device use.
+    void restoreTerminal() {
+        if (health.state().mode()==CHEATED) { abortEncounter(); return; }
+        retired=true;
+        resolved=health.deathApproved();
+        ClosingRitualCompat.forget(this);
+        if (!isRemoved()) discard();
+        health.release();
     }
-
-    private void lookAtLockedPos() {
-        if (ultLockedPos == null) return;
-        lookAtPos(ultLockedPos.x, ultLockedPos.y, ultLockedPos.z);
-    }
-
-    private void applyTrueDamage() {
-        if (!(this.level() instanceof ServerLevel server)) return;
-        java.util.List<Player> targets = new java.util.ArrayList<>();
-        for (Player p : server.players()) {
-            boolean onPath = ultLockedPos != null && p.position().distanceTo(ultLockedPos) <= 6.0D;
-            boolean isTarget = ultTarget != null && p == ultTarget;
-            if (onPath || isTarget) targets.add(p);
-        }
-        for (Player p : targets) {
-            forceTrueKill(p);
+    private void reconcile() {
+        if (health==null || isRemoved() || retired || resolved || !((ServerLevel)level()).getServer().isSameThread()) return;
+        if (dead || deathTime>0 || super.getHealth()<=0) suspectDeath=true;
+        int op=suspectDeath ? DEATH_REQUEST : OBSERVE;
+        boolean accepted=permit(op,0);
+        if (retired || health.paused()) return;
+        publish();
+        if (dead || deathTime!=0) { dead=false; deathTime=0; }
+        if (accepted && !ending && health.state().mode()==CURTAIN) {
+            Player killer=savedKiller==null ? null : ((ServerLevel)level()).getPlayerByUUID(savedKiller);
+            beginCombatDeathTail(killer==null ? damageSources().generic() : damageSources().playerAttack(killer));
         }
     }
-
-    private void forceTrueKill(Player target) {
-        TrueKillUtil.forceKill(target, this.damageSources().fellOutOfWorld(), this,
-                (float) Integer.MAX_VALUE, false);
+    // Entity.load also replaces UUID, attributes and ForgeData before readAdditionalSaveData.
+    // A live /data merge must not masquerade as fresh chunk deserialization.
+    @Override public void load(CompoundTag tag) {
+        if (health==null) super.load(tag);
+        else inspectLoad(tag);
     }
 
-    public void setOfficialPhase(int phase) { officialPhase = phase; }
-
-    @Override
-    public void addAdditionalSaveData(CompoundTag tag) {
-        super.addAdditionalSaveData(tag);
-        tag.putUUID("EncounterId", encounterId);
-        tag.putInt("OfficialPhase", officialPhase);
-        tag.putBoolean("EndsustainDropsGranted", getPersistentData().getBoolean("EndsustainDropsGranted"));
+    public FinaleEndsustainEntity(EntityType<? extends Monster> type, Level level) {
+        super(type,level);
+        FinaleHealthGuard.protect(getAttribute(Attributes.MAX_HEALTH));
+        getPersistentData().putUUID("EncounterId",encounterId);
+        xpReward=5000;
+        setPathfindingMalus(BlockPathTypes.LAVA,-1f);
+        setPathfindingMalus(BlockPathTypes.DAMAGE_FIRE,-1f);
+        setPathfindingMalus(BlockPathTypes.DANGER_FIRE,8f);
     }
-
-    @Override
-    public void readAdditionalSaveData(CompoundTag tag) {
-        super.readAdditionalSaveData(tag);
-        if (tag.hasUUID("EncounterId")) encounterId = tag.getUUID("EncounterId");
-        officialPhase = tag.getInt("OfficialPhase");
-        if (tag.getBoolean("EndsustainDropsGranted")) getPersistentData().putBoolean("EndsustainDropsGranted", true);
+    public static AttributeSupplier.Builder createAttributes() {
+        return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH,120000000).add(Attributes.MOVEMENT_SPEED,.32)
+                .add(Attributes.ATTACK_DAMAGE,36).add(Attributes.ARMOR,20).add(Attributes.ARMOR_TOUGHNESS,12)
+                .add(Attributes.KNOCKBACK_RESISTANCE,1).add(Attributes.FOLLOW_RANGE,64);
     }
-
-    public boolean isEnvironmentActive() {
-        return !combatDeathTailStarted && !combatDeathTailResolved
-                && !isRemoved() && getHealth() > 0.0F;
+    @Override public void registerControllers(AnimatableManager.ControllerRegistrar controllers) { FinaleAnimations.register(this,controllers); }
+    @Override public AnimatableInstanceCache getAnimatableInstanceCache() { return animations; }
+    @Override public double getTick(Object o) { return tickCount; }
+    @Override protected void defineSynchedData() {
+        super.defineSynchedData();
+        entityData.define(SLEEP_YAW,0f);
+        entityData.define(SOCIAL,PHASE_NEUTRAL);
+        entityData.define(CAST,new CompoundTag());
+        entityData.define(POSE_FRAME,0);
     }
-
-    @Override
-    public boolean isAlive() {
-        return combatDeathTailStarted && !combatDeathTailResolved || super.isAlive();
-    }
-
-    @Override
-    public void setHealth(float health) {
-        if (DimensionPhaseManager.isTransitioning(this) && health != this.getHealth()) return;
-        if (combatDeathTailStarted && !combatDeathTailResolved && !tailHealthWrite) return;
-        super.setHealth(health);
-    }
-
-    @Override
-    public void heal(float amount) {
-        if (DimensionPhaseManager.isTransitioning(this) || combatDeathTailStarted) return;
-        super.heal(amount);
-    }
-
-    public boolean isCombatDeathTailStarted() { return combatDeathTailStarted; }
-    public boolean isCombatDeathTailResolved() { return combatDeathTailResolved; }
-    public Player getLastAttackingPlayer() { return this.lastHurtByPlayer; }
-
-    public boolean getTailKillDoom() { return this.entityData.get(TAIL_KILL_DOOM); }
-    public void setTailKillDoom(boolean value) { this.entityData.set(TAIL_KILL_DOOM, value); }
-
-    /** 死亡瞬间向最后攻击玩家发射星辰矢，并用星矢公开 API 锁定目标追踪。 */
-    private void fireImmediateStarArrowsAtPlayer() {
-        if (!(this.level() instanceof ServerLevel server)) return;
-        Player target = this.lastHurtByPlayer;
-        if (target == null || !target.isAlive() || target.level() != this.level()) {
-            target = server.getNearestPlayer(this, 96.0D);
+    @Override public void onSyncedDataUpdated(EntityDataAccessor<?> key) {
+        super.onSyncedDataUpdated(key);
+        if (CAST.equals(key)) {
+            cast=FinaleCast.decode(entityData.get(CAST));
+            poseReceivedAt=tickCount;
+            poseInterval=1;
+        } else if (POSE_FRAME.equals(key)) {
+            poseInterval=Math.max(1,Math.min(6,tickCount-poseReceivedAt));
+            poseReceivedAt=tickCount;
         }
-        if (target == null || !target.isAlive()) return;
-        EntityType<?> starArrowType = ForgeRegistries.ENTITY_TYPES.getValue(
-                new ResourceLocation("revelationfix", "star_arrow"));
-        if (starArrowType == null) {
-            com.endsustain.EndSustain.LOGGER.error("[终焉维系] 找不到 revelationfix:star_arrow，尾杀未生成弹体");
+    }
+    void setCast(FinaleCast value) {
+        entityData.set(CAST,value.encode());
+        entityData.set(POSE_FRAME,value.age(level().getGameTime()));
+    }
+    public FinaleCast cast() { return cast; }
+    public int getAttackState() { return cast.state(); }
+    // Sync elapsed world ticks, not authored frames: both sides can sample the exact next pose.
+    public int getAttackTick() { return level().isClientSide ? entityData.get(POSE_FRAME) : cast.age(level().getGameTime()); }
+    public int getPoseTick() { return cast.pose(getAttackTick()); }
+    public float getPoseTime(float partial) {
+        int elapsed=getAttackTick();
+        float progress=level().isClientSide ? FinaleSkill.poseTime(0,tickCount-poseReceivedAt,poseInterval,partial) : partial;
+        return cast.tempo().interpolate(cast.state(),elapsed,cast.zones(),progress);
+    }
+    private void syncPose(ServerLevel server) {
+        if (!FinaleSkill.tracksPose(getAttackState())) return;
+        int elapsed=getAttackTick();
+        entityData.set(POSE_FRAME,elapsed);
+        if (FinaleTempo.contact(getAttackState(),cast.pose(elapsed),cast.zones())) {
+            // The projectile spawn is immediate; the regular dirty-data flush can be a tick later.
+            server.getChunkSource().broadcastAndSend(this,new ClientboundSetEntityDataPacket(getId(),
+                    List.of(SynchedEntityData.DataValue.create(POSE_FRAME,elapsed))));
+        }
+    }
+    public boolean getTailKillDoom() { return getAttackState()==FinaleSkill.CURTAIN; }
+    public int getSocialPhase() { return entityData.get(SOCIAL); }
+    @Override public boolean isSleeping() { return getSocialPhase()==PHASE_SLEEPING; }
+    private int wokeAt = -20;
+    private boolean slept;
+    int wakeAge() { return tickCount-wokeAt; }
+    public float sleepYaw() { return entityData.get(SLEEP_YAW); }
+    @Override public boolean isPushable() { return !isSleeping() && super.isPushable(); }
+    private void keepStill() {
+        float yaw=sleepYaw();
+        setYRot(yaw); setXRot(0);
+        yRotO=yHeadRot=yHeadRotO=yBodyRot=yBodyRotO=yaw;
+        xRotO=0;
+        setDeltaMovement(0,getDeltaMovement().y,0);
+        xxa=zza=0;
+    }
+    @Override public void tick() {
+        if (health!=null) health.heartbeat();
+        reconcile();
+        if (retired || isRemoved() || unconfirmedDeath() || health!=null && (health.paused() || health.pendingReview()!=0)) return;
+        if (isSleeping()) keepStill();
+        super.tick();
+        if (isSleeping()) keepStill();
+        if (level().isClientSide) {
+            if (slept && !isSleeping()) wokeAt=tickCount;
+            slept=isSleeping();
+            stride.tick(Math.hypot(getX()-xo,getZ()-zo),onGround(),slept || FinaleSkill.locksStride(getAttackState()));
+        }
+    }
+    @Override public int getMaxFallDistance() { return 2; }
+    @Override public boolean removeWhenFarAway(double distance) { return false; }
+    @Override public void startSeenByPlayer(ServerPlayer player) {
+        super.startSeenByPlayer(player);
+        bar.addPlayer(player);
+        FinaleMilestones.award(player,FinaleMilestones.BATTLE_STARTED);
+    }
+    @Override public void stopSeenByPlayer(ServerPlayer player) {
+        super.stopSeenByPlayer(player);
+        bar.removePlayer(player);
+    }
+    @Override protected void registerGoals() {
+        goalSelector.addGoal(0,new FloatGoal(this));
+        goalSelector.addGoal(1,new FinaleCombatGoal(this));
+        goalSelector.addGoal(5,new WaterAvoidingRandomStrollGoal(this,.48) {
+            { setInterval(40); }
+            @Override public boolean canUse() { return neutral() && super.canUse(); }
+            @Override public boolean canContinueToUse() { return neutral() && super.canContinueToUse(); }
+            private boolean neutral() { return getSocialPhase()==PHASE_NEUTRAL && !ending; }
+        });
+        goalSelector.addGoal(0,new Goal() {
+            { setFlags(EnumSet.of(Flag.LOOK,Flag.MOVE)); }
+            @Override public boolean canUse() { return isSleeping(); }
+            @Override public void start() { getNavigation().stop(); }
+            @Override public void tick() { keepStill(); }
+        });
+        goalSelector.addGoal(8,new LookAtPlayerGoal(this,Player.class,16));
+        goalSelector.addGoal(9,new RandomLookAroundGoal(this));
+    }
+    boolean safeFooting(BlockPos feet) {
+        return level().hasChunkAt(feet) && level().getBlockState(feet.below()).isFaceSturdy(level(),feet.below(),Direction.UP)
+                && level().getFluidState(feet).isEmpty() && !level().getFluidState(feet.below()).is(FluidTags.LAVA)
+                && level().getBlockState(feet).getCollisionShape(level(),feet).isEmpty()
+                && level().getBlockState(feet.above()).getCollisionShape(level(),feet.above()).isEmpty();
+    }
+    boolean validTarget(@Nullable Player p) {
+        double range=getAttributeValue(Attributes.FOLLOW_RANGE);
+        return p!=null && p.level()==level() && p.isAlive() && !p.isRemoved() && !p.isSpectator() && !p.isCreative() && distanceToSqr(p)<=range*range;
+    }
+    @Nullable public Player findNearestPlayerInFollowRange() {
+        return level().players().stream().filter(this::validTarget).min(Comparator.comparingDouble(this::distanceToSqr)).orElse(null);
+    }
+    @Override public void setTarget(@Nullable LivingEntity t) {
+        super.setTarget(t instanceof Player p && validTarget(p) ? p : null);
+    }
+    boolean canFight() { return getSocialPhase()==PHASE_HOSTILE && !ending && !resolved && isAlive() && !DimensionPhaseManager.isTransitioning(this); }
+    FinaleCombat combat() { return combat; }
+    private int debugPhase=-1;
+    int combatPhase() {
+        if (debugPhase>=0) return debugPhase;
+        return getPersistentData().getBoolean("EndsustainRitualFight") ? officialPhase
+                : FinaleSkill.phaseFor(officialPhase,getHealth()/(double)getMaxHealth());
+    }
+    public boolean phaseAllows(FinaleSkill skill) { return skill.allowsPhase(combatPhase()); }
+    public void setOfficialPhase(int value) { officialPhase=value; }
+    public boolean forceSkill(Player player, FinaleSkill skill) { return forceSkill(player,skill,0); }
+    boolean forceSkill(Player player, FinaleSkill skill,int branch) {
+        if (!validTarget(player) || ending || resolved || isNoAi() || DimensionPhaseManager.isTransitioning(this)
+                || skill==FinaleSkill.BARRAGE && !phaseAllows(skill)
+                || skill.usesBlade() && (!phaseAllows(skill) || !combat.bladeReady() || !hasLineOfSight(player))) return false;
+        combat.cancel();
+        wakeFromPlayerAttack(player);
+        return combat.start(skill,player,branch);
+    }
+    String debugPhase(int phase) {
+        combat.cancel();
+        debugPhase=phase;
+        return phase<0 ? "已恢复自动阶段" : "临时阶段："+(phase+1);
+    }
+    String debugCancel() {
+        combat.cancel();
+        setTarget(null);
+        getNavigation().stop();
+        entityData.set(SOCIAL,PHASE_NEUTRAL);
+        sleepInvulnerable=hitWithoutDamage=false;
+        observedHealth=getHealth();
+        neutralIdleTicks=neutralHurtTicks=sleepSummonTicks=0;
+        debugPhase=-1;
+        return "已取消施法，恢复中立及自动阶段";
+    }
+    public void wakeFromPlayerAttack(Player player) {
+        if (level().isClientSide || !validTarget(player) || ending || resolved) return;
+        if (getSocialPhase()!=PHASE_HOSTILE) enterHostileInternal();
+        if (!(getTarget() instanceof Player current) || !validTarget(current) || combat.current()==null) setTarget(player);
+    }
+    public boolean canReceiveDamageNow() { return !sleepInvulnerable && !ending; }
+    public int getSleepDamageBonusStacks(UUID player) { return sleepDamageBonus.getOrDefault(player,0); }
+    public void addSleepDamageBonus(UUID player) { sleepDamageBonus.merge(player,1,Integer::sum); }
+    public void clearSleepDamageBonusStacks(UUID player) { sleepDamageBonus.remove(player); }
+    public void trackQunU(UUID id) { qunUIds.add(id); }
+    public boolean ownsQunU(UUID id) { return qunUIds.contains(id); }
+    public void onQunUKilled(UUID id) { if (qunUIds.remove(id) && isSleeping()) sleepInvulnerable=false; }
+    float getObservedHealthInternal() { return observedHealth; }
+    void setObservedHealthInternal(float value) { observedHealth=value; }
+    boolean hasHitWithoutDamageInternal() { return hitWithoutDamage; }
+    void incrementNeutralHurtInternal() { ++neutralHurtTicks; }
+    int getNeutralHurtInternal() { return neutralHurtTicks; }
+    int incrementNeutralIdleInternal() { return ++neutralIdleTicks; }
+    void enterHostileInternal() {
+        entityData.set(SOCIAL,PHASE_HOSTILE);
+        neutralIdleTicks=neutralHurtTicks=sleepSummonTicks=0;
+        hitWithoutDamage=sleepInvulnerable=false;
+        getNavigation().stop();
+    }
+    void enterSleepingInternal() {
+        combat.cancel();
+        entityData.set(SLEEP_YAW,yBodyRot);
+        entityData.set(SOCIAL,PHASE_SLEEPING);
+        keepStill();
+        sleepInvulnerable=true;
+        sleepSummonTicks=0;
+        setTarget(null);
+        getNavigation().stop();
+    }
+    private static boolean commandDamage() {
+        // Commands can forge both the player and the damage type, including /execute and functions.
+        return COMMAND_CONTEXT.walk(frames -> frames.anyMatch(frame -> {
+            String name=frame.getClassName();
+            return name.equals("com.mojang.brigadier.CommandDispatcher") || name.equals("net.minecraft.commands.Commands")
+                    || name.startsWith("net.minecraft.commands.CommandFunction$") || name.startsWith("net.minecraft.server.commands.");
+        }));
+    }
+    private static boolean bladeAttack(DamageSource source,ServerPlayer player) {
+        if (source.getDirectEntity() instanceof EndsustainBladeEntity blade)
+            return blade.getClass()==EndsustainBladeEntity.class && !blade.isRemoved() && blade.level()==player.level()
+                    && blade.belongsToBlade(player) && COMMAND_CONTEXT.walk(frames -> frames.skip(2).findFirst()
+                    .map(frame -> frame.getDeclaringClass()==EndsustainBladeEntity.class).orElse(false));
+        return source.getDirectEntity()==player && source.is(DamageTypes.PLAYER_ATTACK)
+                && player.getMainHandItem().is(ModItems.ENDSUSTAIN_BLADE.get())
+                && COMMAND_CONTEXT.walk(frames -> frames.skip(2).findFirst().map(frame -> frame.getDeclaringClass()==Player.class
+                && (frame.getMethodName().equals("attack") || frame.getMethodName().equals("m_5706_"))).orElse(false));
+    }
+    /** 落幕之刃（finale_blade）的全部武器：只豁免 90% 单次伤害反作弊线，仍受限伤（1%）与阶段锁血。 */
+    private static boolean finaleBladeAttack(DamageSource source,ServerPlayer player) {
+        if (source.getEntity()!=player) return false;
+        // 落幕之刃 SA 直接造成的伤害（喵切、猪咪剑等）：调用栈来自 com.finale.*。
+        if (COMMAND_CONTEXT.walk(frames -> frames.anyMatch(frame -> frame.getClassName().startsWith("com.finale."))))
+            return true;
+        // 持落幕之刃武器（剑气/幻影剑等投射物命中时主手仍是该刀）。
+        return com.endsustain.compat.CompatHandler.hasFinaleBlade()
+                && FinaleBladeWeaponCompat.holdsFinaleBlade(player);
+    }
+    private boolean permit(int op,float amount) {
+        if (op!=DEATH_REQUEST && op!=UNAUTHORIZED && unconfirmedDeath()) op=DEATH_REQUEST;
+        boolean accepted=health.exchange(op,amount,super.getHealth());
+        if (health.state().mode()==CHEATED) {
+            abortEncounter();
+            return false;
+        }
+        return accepted && op!=DEATH_REQUEST && op!=UNAUTHORIZED;
+    }
+    @Override public boolean hurt(DamageSource source,float amount) {
+        if (health==null || !((ServerLevel)level()).getServer().isSameThread() || isRemoved() || retired || ending || resolved
+                || incoming!=null) return false;
+        if (commandDamage() && amount>0) {
+            writeBack();
+            return false;
+        }
+        if (!(source.getEntity() instanceof ServerPlayer attacker)) {
+            if (getSocialPhase()==PHASE_NEUTRAL) { hitWithoutDamage=true; neutralHurtTicks=0; }
+            return false;
+        }
+        if (attacker.level()!=level() || attacker.isSpectator() || amount==0) return false;
+        boolean blade=bladeAttack(source,attacker);
+        boolean heavy=!blade && finaleBladeAttack(source,attacker);
+        if (!permit(blade ? CHECK_BLADE : heavy ? CHECK_HEAVY : CHECK,amount) || isRemoved()) return false;
+        incoming=source;
+        incomingBlade=blade;
+        try {
+            wakeFromPlayerAttack(attacker);
+            // Vanilla cooldown cannot extend or shorten the ledger's window.
+            invulnerableTime=0;
+            // 限伤由外部账本判定：单次伤害 >1% 最大生命时账本回写原血量覆盖本次伤害。
+            boolean accepted=super.hurt(source,amount);
+            return accepted && !retired;
+        } finally {
+            incoming=null;
+            incomingBlade=false;
+        }
+    }
+    /** Follow Forge's hurt / mitigation / absorption / damage order, but never open a general-purpose
+     *  setHealth window to event listeners. The ledger alone commits an actual loss. */
+    @Override protected void actuallyHurt(DamageSource source,float amount) {
+        if (health==null || resolved || retired) return;
+        if (source!=incoming || incoming==null || receiving || !((ServerLevel)level()).getServer().isSameThread()) {
+            // 非本次 hurt 事务的伤害：只回写账本血量并忽略，不触发反作弊。
+            if (amount>0) writeBack();
             return;
         }
-        int spawned = 0;
-        for (int i = 0; i < 10; i++) {
-            Vec3 spawn = new Vec3(this.getX() + (this.random.nextDouble() - 0.5D) * 1.5D,
-                    this.getEyeY() + 0.25D + i * 0.03D,
-                    this.getZ() + (this.random.nextDouble() - 0.5D) * 1.5D);
-            Entity starArrow = starArrowType.create(server);
-            if (starArrow == null) continue;
-            starArrow.setPos(spawn.x, spawn.y, spawn.z);
-            starArrow.addTag("endsustain_tail_kill_star_arrow");
-            // 星矢公开 API：锁定目标追踪（此前从未设置目标，弹体无法靠近玩家）。
-            try {
-                starArrow.getClass().getMethod("setTarget", int.class).invoke(starArrow, target.getId());
-            } catch (ReflectiveOperationException ignored) {}
-            if (starArrow instanceof net.minecraft.world.entity.projectile.Projectile projectile) {
-                projectile.setOwner(this);
-                Vec3 aim = target.getEyePosition().subtract(spawn).normalize();
-                projectile.shoot(aim.x, aim.y, aim.z, 3.0F, 0.2F);
-            } else {
-                starArrow.setDeltaMovement(target.getEyePosition().subtract(spawn).normalize().scale(3.0D));
-            }
-            try {
-                starArrow.getClass().getMethod("setPower", float.class).invoke(starArrow, 10.0F);
-                starArrow.getClass().getMethod("setDamageMultiplier", float.class).invoke(starArrow, 1.0F);
-            } catch (ReflectiveOperationException ignored) {}
-            if (server.addFreshEntity(starArrow)) spawned++;
-        }
-        server.sendParticles(ParticleTypes.END_ROD, this.getX(), this.getEyeY(), this.getZ(),
-                40, 0.7D, 0.7D, 0.7D, 0.12D);
-        server.playSound(null, this.getX(), this.getY(), this.getZ(),
-                SoundEvents.AMETHYST_CLUSTER_BREAK, this.getSoundSource(), 2.0F, 1.6F);
-        com.endsustain.EndSustain.LOGGER.info("[终焉维系] 尾杀定向星辰矢已释放：{} 支，目标={}",
-                spawned, target.getGameProfile().getName());
+        if (isInvulnerableTo(source)) return;
+        receiving=true;
+        try {
+            float raw=net.minecraftforge.common.ForgeHooks.onLivingHurt(this,source,amount);
+            if (retired || isRemoved() || raw==0) return;
+            if (!permit(AFTER_HURT,raw)) { writeBack(); return; }
+            float reduced=getDamageAfterMagicAbsorb(source,getDamageAfterArmorAbsorb(source,raw));
+            float taken=Math.max(0,reduced-getAbsorptionAmount());
+            float absorbed=reduced-taken;
+            internalAbsorption=true;
+            try { setAbsorptionAmount(getAbsorptionAmount()-absorbed); } finally { internalAbsorption=false; }
+            if (absorbed>0 && absorbed<Float.MAX_VALUE/10 && source.getEntity() instanceof ServerPlayer p)
+                p.awardStat(net.minecraft.stats.Stats.DAMAGE_DEALT_ABSORBED,Math.round(absorbed*10));
+            float damage=net.minecraftforge.common.ForgeHooks.onLivingDamage(this,source,taken);
+            if (retired || isRemoved() || damage==0) return;
+            if (!permit(incomingBlade ? BLADE : HIT,damage)) { writeBack(); return; }
+            if (health.state().mode()==CURTAIN) FinaleDeaths.of((ServerLevel)level()).record(this);
+            publish();
+            getCombatTracker().recordDamage(source,damage);
+            if (health.state().mode()==CURTAIN) beginCombatDeathTail(source);
+            gameEvent(net.minecraft.world.level.gameevent.GameEvent.ENTITY_DAMAGE);
+        } finally { receiving=false; }
     }
-
-    public boolean beginCombatDeathTail(net.minecraft.world.damagesource.DamageSource source) {
-        // 死亡尾仅在服务端执行；客户端死亡动画事件（handleEntityEvent）触发的 die 调用不得开启第二次尾杀。
-        if (this.level().isClientSide) return false;
-        if (DimensionPhaseManager.isTransitioning(this) || combatDeathTailResolved) return false;
-        if (combatDeathTailStarted) return true;
+    private void abortEncounter() {
+        if (retired || health==null || health.state().mode()!=CHEATED) return;
+        retired=true;
+        var server=((ServerLevel)level()).getServer();
+        boolean returned=false;
+        try { returned=ClosingRitualCompat.refund(this); }
+        catch (RuntimeException failure) { com.endsustain.EndSustain.LOGGER.error("落幕仪式退款失败：{}",encounterId,failure); }
+        finally {
+            try {
+                if (!isRemoved()) discard();
+                else {
+                    bar.removeAllPlayers();
+                    combat.cancel();
+                    if (ending) starfall.close();
+                    DimensionPhaseManager.forget(this);
+                    FinaleDeaths.of((ServerLevel)level()).forget(this);
+                    ForgeBusEvents.markFinaleRemoval(this,RemovalReason.DISCARDED);
+                }
+            } finally { health.release(); }
+        }
+        server.getPlayerList().broadcastSystemMessage(Component.literal("[Anti Cheat] 末影蘸酱检测到异常伤害或未授权死亡（单次伤害上限 90%），本场战斗终止，不发放击杀奖励。"
+                +(returned ? "仪式材料已退还给召唤者或保留待领。" : "")).withStyle(net.minecraft.ChatFormatting.RED),false);
+    }
+    public boolean dismissWithDevice(Player player,InteractionHand hand) {
+        if (health==null || isRemoved() || retired || resolved || !(player instanceof ServerPlayer) || player.level()!=level()
+                || COMMAND_CONTEXT.getCallerClass()!=com.endsustain.item.EmergencyLogoutDeviceItem.class
+                || !player.getItemInHand(hand).is(ModItems.EMERGENCY_LOGOUT_DEVICE.get())
+                || !player.getBoundingBox().inflate(128).intersects(getBoundingBox()) || commandDamage()
+                || !permit(DISMISS,0)) return false;
+        retired=true;
+        discard();
+        return isRemoved();
+    }
+    @Override public void aiStep() {
+        super.aiStep();
+        if (!(level() instanceof ServerLevel server) || isRemoved() || resolved) return;
+        syncPose(server);
+        bar.setProgress(ending ? 0 : Math.min(1,getHealth()/getMaxHealth()));
+        if (ending) {
+            if (starfall.center()!=null) setPos(starfall.center());
+            tickCurtain(server); return;
+        }
+        if (onGround() && safeFooting(blockPosition())) lastGround=position();
+        if (getY() < server.getMinBuildHeight()-2) {
+            combat.cancel();
+            Vec3 back=lastGround;
+            if (back==null || !safeFooting(BlockPos.containing(back))) {
+                Player player=findNearestPlayerInFollowRange();
+                back=player!=null ? player.position().add(0,2,0) : Vec3.atBottomCenterOf(server.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING,server.getSharedSpawnPos()));
+            }
+            getNavigation().stop();
+            setDeltaMovement(Vec3.ZERO); teleportTo(back.x,back.y,back.z); fallDistance=0;
+        }
+        ForgeBusEvents.observeFinaleBoss(this);
+        if (observedHealth<=0) observedHealth=getHealth();
+        FinaleEndsustainSocial.tick(this);
+        if (isSleeping()) {
+            if (tickCount%10==0) server.sendParticles(ParticleTypes.END_ROD,getX(),getEyeY()+.25,getZ(),1,.25,.18,.25,.01);
+            if (++sleepSummonTicks>=200) {
+                sleepSummonTicks=0;
+                qunUIds.removeIf(id->!(server.getEntity(id) instanceof QunUEntity q) || !q.isAlive() || !getUUID().equals(q.getOwnerBoss()));
+                FinaleEndsustainSocial.summon(this);
+            }
+            return;
+        }
+        if (!getPersistentData().getBoolean("EndsustainAllChampionAffixes") && tickCount%20==1
+                && com.endsustain.compat.champions.ChampionsCompat.applyAllAffixes(this))
+            getPersistentData().putBoolean("EndsustainAllChampionAffixes",true);
+        if (getSocialPhase()!=PHASE_HOSTILE || isNoAi()) { combat.cancel(); return; }
+        if (getPersistentData().getBoolean("EndsustainRitualFight") && DimensionPhaseManager.tick(this)) {
+            combat.cancel();
+            if (!isRemoved() && DimensionPhaseManager.isTransitioning(this) && getAttackState()!=FinaleSkill.TRANSITION)
+                setCast(new FinaleCast(FinaleSkill.TRANSITION,server.getGameTime(),getY(),List.of()));
+            return;
+        }
+        if (getAttackState()==FinaleSkill.TRANSITION) setCast(FinaleCast.IDLE);
+        if (tickCount%10==0) for (ServerPlayer player : server.players()) {
+            if (validTarget(player) && player.getAbilities().flying) { player.getAbilities().flying=false; player.onUpdateAbilities(); }
+        }
+        combat.tick(server);
+    }
+    @Override public void addAdditionalSaveData(CompoundTag tag) {
+        super.addAdditionalSaveData(tag);
+        // A cast is never resumed from NBT. Do not turn its borrowed blade into permanent loot.
+        if (combat.holdingBlade()) {
+            var hands=tag.getList("HandItems",net.minecraft.nbt.Tag.TAG_COMPOUND);
+            if (!hands.isEmpty()) hands.set(0,new CompoundTag());
+        }
+        tag.putLong("FinaleProtectionUntil",health==null ? savedImmunity : health.state().until());
+        tag.putLong("FinaleLedgerRevision",health==null ? savedRevision : health.revision());
+        int review=health==null ? 0 : health.pendingReview();
+        if (unconfirmedDeath()) review|=128;
+        if (review!=0) tag.putInt("FinaleReview",review);
+        tag.putUUID("EncounterId",encounterId);
+        tag.putInt("OfficialPhase",officialPhase);
+        tag.putInt("FinaleSocial",getSocialPhase());
+        if (isSleeping()) tag.putFloat("FinaleSleepYaw",sleepYaw());
+        tag.putBoolean("EndsustainDropsGranted",getPersistentData().getBoolean("EndsustainDropsGranted"));
+        tag.putBoolean("FinaleCurtain",ending && !resolved);
+        if (ending && lastHurtByPlayer!=null) tag.putUUID("FinaleKiller",lastHurtByPlayer.getUUID());
+    }
+    @Override public void readAdditionalSaveData(CompoundTag tag) {
+        if (health!=null) { inspectLoad(tag); return; }
+        super.readAdditionalSaveData(tag);
+        savedImmunity=tag.getLong("FinaleProtectionUntil");
+        savedRevision=Math.max(0,tag.getLong("FinaleLedgerRevision"));
+        missingEncounter=!tag.hasUUID("EncounterId") && tag.hasUUID("UUID");
+        suspectDeath=(tag.getInt("FinaleReview")&128)!=0;
+        if (tag.hasUUID("EncounterId")) encounterId=tag.getUUID("EncounterId");
+        getPersistentData().putUUID("EncounterId",encounterId);
+        officialPhase=Math.max(0,Math.min(2,tag.getInt("OfficialPhase")));
+        if (tag.getBoolean("EndsustainDropsGranted")) getPersistentData().putBoolean("EndsustainDropsGranted",true);
+        if (!tag.contains("FinaleSocial") && (level().dimension()==Level.END || officialPhase>0))
+            getPersistentData().putBoolean("EndsustainRitualFight",true);
+        int social=tag.contains("FinaleSocial") ? tag.getInt("FinaleSocial") : officialPhase>0 ? PHASE_HOSTILE : PHASE_NEUTRAL;
+        entityData.set(SLEEP_YAW,tag.contains("FinaleSleepYaw") ? tag.getFloat("FinaleSleepYaw") : getYRot());
+        entityData.set(SOCIAL,Math.max(0,Math.min(2,social)));
+        sleepInvulnerable=isSleeping();
+        if (isSleeping()) keepStill();
+        combat.cancel();
+        setCast(FinaleCast.IDLE);
+        getPersistentData().remove("EndsustainDimensionTransition");
+        savedCurtain=tag.getBoolean("FinaleCurtain");
+        savedKiller=tag.hasUUID("FinaleKiller") ? tag.getUUID("FinaleKiller") : null;
+    }
+    public boolean isEnvironmentActive() { return !ending && !resolved && isAlive(); }
+    public boolean isCombatDeathTailStarted() { return ending; }
+    public final boolean isCombatDeathTailResolved() { return resolved && health!=null && health.deathApproved(); }
+    public Player getLastAttackingPlayer() { return lastHurtByPlayer; }
+    @Override public void heal(float amount) {
+        if (health==null) super.heal(amount);
+        else healthEdit(amount);
+    }
+    public boolean blocksExternalHealthChange() { return health!=null; }
+    public boolean allowsAbsorptionWrite() { return health==null || internalAbsorption; }
+    @Override public void setAbsorptionAmount(float amount) {
+        if (allowsAbsorptionWrite()) super.setAbsorptionAmount(amount);
+    }
+    @Override public boolean isAlive() { return !retired && !isRemoved() && (ending || super.isAlive()); }
+    @Override public boolean isDeadOrDying() { return !ending && super.isDeadOrDying(); }
+    private boolean beginCombatDeathTail(DamageSource source) {
+        if (level().isClientSide || retired || resolved || health==null || health.state().mode()!=CURTAIN) return false;
+        if (ending) return true;
         TrueKillUtil.cancelPending(this);
         getPersistentData().remove(TrueKillUtil.TERMINAL_STATE_KEY);
-        combatDeathTailStarted = true;
-        setTailKillDoom(true);
-        getPersistentData().putBoolean("EndsustainTailKillUsed", true);
-        combatDeathSource = source;
-        tailHealthWrite = true;
-        this.setHealth(0.0F);
-        tailHealthWrite = false;
-        this.setAttackState(STATE_IDLE);
-        this.setAttackTick(0);
-        this.getNavigation().stop();
-        this.setDeltaMovement(Vec3.ZERO);
-        this.setInvulnerable(true);
-        this.starStrikeDomainCenter = this.position();
-        this.starStrikeDomainTicks = 200;
-        fireImmediateStarArrowsAtPlayer();
-        // 尾杀期间 Boss 不再是“活跃环境”：立即关闭紫雨/天气与刷怪增强，保持与旧全实体扫描逻辑一致。
-        if (this.level() instanceof ServerLevel server) {
-            com.endsustain.FinaleEnvironmentState.setPresenceState(server.getServer(), false);
-        }
-        com.endsustain.EndSustain.LOGGER.info("[终焉维系] Boss 死亡尾杀已瞬发，星辰矢进入 3 格球形强杀领域");
+        combat.cancel();
+        setTarget(null);
+        getNavigation().stop();
+        ending=true;
+        entityData.set(SOCIAL,PHASE_HOSTILE);
+        deathSource=source;
+        if (source.getEntity() instanceof Player p) setLastHurtByPlayer(p);
+        starfall.begin(position());
+        setDeltaMovement(Vec3.ZERO);
+        setCast(new FinaleCast(FinaleSkill.CURTAIN,level().getGameTime()-health.progress(),getY(),List.of()));
+        if (health.progress()==0) starfall.tick((ServerLevel)level(),0);
+        playSound(SoundEvents.AMETHYST_BLOCK_RESONATE,2,.6f);
         return true;
     }
-
-    @Override
-    public void remove(Entity.RemovalReason reason) {
-        ForgeBusEvents.markFinaleRemoval(this, reason);
-        if (reason == Entity.RemovalReason.UNLOADED_TO_CHUNK
-                && combatDeathTailStarted && !combatDeathTailResolved) {
-            finalizeCombatDeath();
+    private void tickCurtain(ServerLevel server) {
+        if (health==null || !permit(PULSE,0)) return;
+        int age=health.progress();
+        if (age<FinaleStarfall.DURATION) {
+            setDeltaMovement(Vec3.ZERO);
+            if (age>0) starfall.tick(server,age);
             return;
         }
-        if (reason == Entity.RemovalReason.KILLED
-                && combatDeathTailStarted && !combatDeathTailResolved) {
-            // 原版死亡动画（deathTime）会在尾杀期间自动 KILLED 移除：
-            // 先完成死亡尾结算（掉落），再真正移除实体。
-            finalizeCombatDeath();
-            super.remove(reason);
-            return;
+        if (health==null || !permit(FINISH,0)) return;
+        starfall.close();
+        server.sendParticles(ParticleTypes.END_ROD,getX(),getY()+1,getZ(),54,.35,.65,.35,.11);
+        playSound(SoundEvents.AMETHYST_CLUSTER_BREAK,2,1);
+        finishDeath();
+    }
+    private void finishDeath() {
+        if (resolved || health==null || !health.deathApproved() || !health.tracked() || health.detached
+                || !((ServerLevel)level()).getServer().isSameThread()) return;
+        resolved=true; ending=false;
+        FinaleDeaths.of((ServerLevel)level()).forget(this);
+        getPersistentData().putBoolean("EndsustainCombatDeathFinalizing",true);
+        publish();
+        ClosingRitualCompat.forget(this);
+        DamageSource source=deathSource==null ? damageSources().generic() : deathSource;
+        settlement=new FinaleSettlement(source);
+        try {
+            super.die(source);
+            health.acknowledgeDeath();
+        } finally { settlement=null; }
+    }
+    @Override public void die(DamageSource source) {
+        if (level().isClientSide) super.die(source);
+        else reportDeathAttempt();
+    }
+    @Override public void kill() {
+        if (level().isClientSide) super.kill();
+        else reportDeathAttempt();
+    }
+    private boolean rejectRemoval(RemovalReason reason) {
+        if (health==null) return false;
+        if (((ServerLevel)level()).getServer().isSameThread()) {
+            if (isCombatDeathTailResolved() || isAntiCheatExit() || isDeviceExit()) return false;
+            // A reason is caller-supplied. Only accept the corresponding vanilla lifecycle.
+            if (reason!=null && !reason.shouldDestroy() && COMMAND_CONTEXT.walk(frames -> frames.anyMatch(f -> {
+                Class<?> caller=f.getDeclaringClass();
+                String method=f.getMethodName();
+                return switch (reason) {
+                    case UNLOADED_TO_CHUNK -> caller==net.minecraft.world.level.entity.PersistentEntitySectionManager.class
+                            && (method.equals("unloadEntity") || method.equals("m_157585_"));
+                    case UNLOADED_WITH_PLAYER -> caller==net.minecraft.server.players.PlayerList.class;
+                    case CHANGED_DIMENSION -> caller==Entity.class && (method.equals("teleportTo")
+                            || method.equals("m_264318_") || method.equals("changeDimension") || method.equals("m_5489_"));
+                    default -> false;
+                };
+            }))) return false;
         }
-        if (reason == Entity.RemovalReason.KILLED
-                && !combatDeathTailStarted && !combatDeathTailResolved
-                && !DimensionPhaseManager.isTransitioning(this)) {
-            net.minecraft.world.damagesource.DamageSource source = this.lastHurtByPlayer != null
-                    ? this.damageSources().playerAttack(this.lastHurtByPlayer)
-                    : this.damageSources().generic();
-            if (beginCombatDeathTail(source)) return;
+        reportDeathAttempt();
+        return true;
+    }
+    public final boolean authorizeDeparture(RemovalReason reason) {
+        if (rejectRemoval(reason)) return false;
+        if (health!=null) health.departing=true;
+        return true;
+    }
+    @Override public void remove(RemovalReason reason) {
+        if (rejectRemoval(reason)) return;
+        if (!level().isClientSide) {
+            if (reason.shouldDestroy()) {
+                if (level() instanceof ServerLevel level) FinaleDeaths.of(level).forget(this);
+                if (isDeviceExit()) ClosingRitualCompat.forget(this);
+                if (level() instanceof ServerLevel server) for (UUID id : Set.copyOf(qunUIds)) {
+                    if (server.getEntity(id) instanceof QunUEntity q && getUUID().equals(q.getOwnerBoss())) q.discard();
+                }
+                qunUIds.clear();
+                bar.removeAllPlayers();
+            }
+            combat.cancel();
+            if (ending) starfall.close();
+            DimensionPhaseManager.forget(this);
+            ForgeBusEvents.markFinaleRemoval(this,reason);
         }
         super.remove(reason);
-    }
-
-    @Override
-    public void die(net.minecraft.world.damagesource.DamageSource source) {
-        if (DimensionPhaseManager.isTransitioning(this)) return;
-        if (combatDeathTailResolved) return;
-        if (beginCombatDeathTail(source)) return;
-        if (combatDeathTailStarted && !combatDeathTailResolved) return;
-        super.die(source);
     }
 }

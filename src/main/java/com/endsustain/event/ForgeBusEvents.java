@@ -2,16 +2,17 @@ package com.endsustain.event;
 
 import com.endsustain.EndSustain;
 import com.endsustain.FinaleEnvironmentState;
+import com.endsustain.combat.BladeDamagePolicy;
 import com.endsustain.combat.TrueKillUtil;
 import com.endsustain.compat.CompatHandler;
 import com.endsustain.entity.boss.EndsustainBladeEntity;
 import com.endsustain.entity.boss.FinaleEndsustainEntity;
+import com.endsustain.entity.projectile.EndsustainBladeDamageCarrierEntity;
 import com.endsustain.entity.boss.SpellProjectile;
 import com.endsustain.item.ModItems;
 import com.endsustain.item.weapon.EndsustainBladeItem;
 import com.mojang.brigadier.Command;
 import net.minecraft.commands.Commands;
-import net.minecraft.nbt.CompoundTag;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
@@ -43,7 +44,6 @@ import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.living.LivingDropsEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
-import net.minecraftforge.event.entity.player.AttackEntityEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraftforge.event.server.ServerAboutToStartEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
@@ -61,106 +61,23 @@ import java.util.UUID;
 public class ForgeBusEvents {
 
     private static boolean compatInitialized = false;
-    private static final Map<UUID, FinalePresence> FINALE_PRESENCE = new HashMap<>();
+    private static final Map<UUID,net.minecraft.resources.ResourceKey<Level>> FINALE_PRESENCE = new HashMap<>();
 
-    /** 服务器停止时清理蘸酱存在登记，防止跨存档残留。 */
-    public static void cleanupFinalePresence() {
-        FINALE_PRESENCE.clear();
-    }
-
+    public static void cleanupFinalePresence() { FINALE_PRESENCE.clear(); }
     public static void observeFinaleBoss(FinaleEndsustainEntity boss) {
-        if (boss.level().isClientSide || boss.isRemoved()) return;
-        if (!boss.isEnvironmentActive()) return;
-        FinaleEnvironmentState.setPresenceState(boss.level().getServer(), true);
-        FINALE_PRESENCE.put(boss.getUUID(), new FinalePresence(
-                boss.level().dimension(), boss.blockPosition(), boss.position(),
-                boss.getLastAttackingPlayer() == null ? null : boss.getLastAttackingPlayer().getUUID(),
-                false));
+        if (!boss.level().isClientSide && boss.isEnvironmentActive())
+            FINALE_PRESENCE.put(boss.getUUID(),boss.level().dimension());
     }
-
     public static void markFinaleRemoval(FinaleEndsustainEntity boss, Entity.RemovalReason reason) {
-        FinalePresence presence = FINALE_PRESENCE.get(boss.getUUID());
-        if (presence == null) return;
-        if (reason != Entity.RemovalReason.KILLED
-                || boss.isCombatDeathTailResolved()
-                || boss.isCombatDeathTailStarted()
-                || reason == Entity.RemovalReason.DISCARDED
-                || reason == Entity.RemovalReason.UNLOADED_TO_CHUNK
-                || reason == Entity.RemovalReason.CHANGED_DIMENSION) {
-            presence.benignRemoval = true;
-        }
+        FINALE_PRESENCE.remove(boss.getUUID(),boss.level().dimension());
     }
-
     private static void tickFinalePresence(MinecraftServer server) {
-        var iterator = FINALE_PRESENCE.entrySet().iterator();
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
-            FinalePresence presence = entry.getValue();
-            ServerLevel level = server.getLevel(presence.dimension);
-            if (level == null || !level.hasChunkAt(presence.blockPos)) {
-                iterator.remove();
-                FinaleEnvironmentState.setPresenceState(server, false);
-                continue;
-            }
-            Entity current = level.getEntity(entry.getKey());
-            if (current != null && !current.isRemoved()) continue;
-            iterator.remove();
-            FinaleEnvironmentState.setPresenceState(server, false);
-            if (!presence.benignRemoval) recoverMissingFinale(server, presence);
-        }
-    }
-
-    private static void recoverMissingFinale(MinecraftServer server, FinalePresence presence) {
-        ServerLevel level = server.getLevel(presence.dimension);
-        if (level == null) return;
-        Player target = presence.targetUuid == null ? null : server.getPlayerList().getPlayer(presence.targetUuid);
-        if (target == null || target.level() != level || !target.isAlive()) {
-            target = level.getNearestPlayer(presence.position.x, presence.position.y, presence.position.z, 96.0D, false);
-        }
-        EntityType<?> type = ForgeRegistries.ENTITY_TYPES.getValue(
-                new ResourceLocation("revelationfix", "star_arrow"));
-        if (type != null && target != null) {
-            for (int i = 0; i < 10; i++) {
-                Vec3 spawn = presence.position.add((level.random.nextDouble() - 0.5D) * 1.5D,
-                        1.8D + i * 0.03D, (level.random.nextDouble() - 0.5D) * 1.5D);
-                Vec3 aim = target.getEyePosition().subtract(spawn).normalize();
-                Entity arrow = type.create(level);
-                if (arrow == null) continue;
-                arrow.setPos(spawn.x, spawn.y, spawn.z);
-                arrow.addTag("endsustain_star_arrow");
-                arrow.addTag("endsustain_recovered_tail");
-                if (arrow instanceof Projectile projectile) projectile.shoot(aim.x, aim.y, aim.z, 3.0F, 0.2F);
-                else arrow.setDeltaMovement(aim.scale(3.0D));
-                level.addFreshEntity(arrow);
-            }
-        }
-        // 快照遍历：forceKill 触发玩家死亡流程时，共享玩家列表可能被同步修改
-        for (Player player : new java.util.ArrayList<>(level.players())) {
-            double dx = player.getX() - presence.position.x;
-            double dy = player.getY() - presence.position.y;
-            double dz = player.getZ() - presence.position.z;
-            if (dx * dx + dy * dy + dz * dz <= 9.0D) {
-                TrueKillUtil.forceKill(player, level.damageSources().fellOutOfWorld(), null,
-                        (float) Integer.MAX_VALUE, false);
-            }
-        }
-        level.sendParticles(ParticleTypes.END_ROD, presence.position.x, presence.position.y + 1.0D,
-                presence.position.z, 40, 0.7D, 0.7D, 0.7D, 0.12D);
-        EndSustain.LOGGER.warn("蘸酱实体在已加载维度异常消失，已恢复尾杀：维度={}，位置={}",
-                presence.dimension.location(), presence.position);
-    }
-
-    private static final class FinalePresence {
-        private final net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension;
-        private final BlockPos blockPos;
-        private final Vec3 position;
-        private final UUID targetUuid;
-        private boolean benignRemoval;
-        private FinalePresence(net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension,
-                               BlockPos blockPos, Vec3 position, UUID targetUuid, boolean benignRemoval) {
-            this.dimension = dimension; this.blockPos = blockPos; this.position = position;
-            this.targetUuid = targetUuid; this.benignRemoval = benignRemoval;
-        }
+        FINALE_PRESENCE.entrySet().removeIf(entry -> {
+            ServerLevel level=server.getLevel(entry.getValue());
+            return level==null || !(level.getEntity(entry.getKey()) instanceof FinaleEndsustainEntity boss)
+                    || !boss.isEnvironmentActive();
+        });
+        FinaleEnvironmentState.setPresenceState(server,!FINALE_PRESENCE.isEmpty());
     }
 
     @SubscribeEvent
@@ -184,10 +101,6 @@ public class ForgeBusEvents {
             EndsustainBladeEntity.tickPresence(event.getServer());
             tickFinalePresence(event.getServer());
             com.endsustain.combat.TimeStopManager.tick(event.getServer());
-            com.endsustain.combat.TerminalStateRegistry.prune(event.getServer());
-            // 时序放行：mod 输入（本 tick 内）已全部执行完毕，
-            // 放行次优先级 agent 输入（下一 tick 生效）
-            com.endsustain.combat.AgentBridge.releasePendingAgents();
         }
     }
 
@@ -223,23 +136,25 @@ public class ForgeBusEvents {
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
     public static void giveFinaleDropsToPlayer(LivingDropsEvent event) {
         if (!(event.getEntity() instanceof FinaleEndsustainEntity boss)) return;
+        if (!boss.claimDeathReward(event.getSource())) {
+            boss.reportDeathAttempt();
+            event.getDrops().clear();
+            event.setCanceled(true);
+            return;
+        }
         net.minecraft.world.item.Item halo = ForgeRegistries.ITEMS.getValue(
                 new net.minecraft.resources.ResourceLocation("goety_revelation", "halo_of_the_end"));
         // 每一次死亡掉落事件都先移除专属地面掉落，再判断背包奖励事务是否已经完成。
         event.getDrops().removeIf(drop -> isFinaleExclusiveDrop(drop.getItem(), halo));
-        if (boss.getPersistentData().getBoolean("EndsustainDropsGranted")) return;
-
         ServerPlayer recipient = event.getSource().getEntity() instanceof ServerPlayer sourcePlayer
-                ? sourcePlayer
-                : boss.getLastHurtByMob() instanceof ServerPlayer lastPlayer ? lastPlayer : null;
+                ? sourcePlayer : boss.getLastAttackingPlayer() instanceof ServerPlayer lastPlayer ? lastPlayer : null;
         if (recipient == null && boss.level() instanceof ServerLevel level) {
             recipient = level.getEntitiesOfClass(ServerPlayer.class, boss.getBoundingBox().inflate(64.0D),
                     player -> player.isAlive() && !player.isSpectator()).stream().findFirst().orElse(null);
         }
         if (recipient == null) return;
-        boss.getPersistentData().putBoolean("EndsustainDropsGranted", true);
-
-        giveFinaleReward(recipient, new ItemStack(ModItems.ENDSUSTAIN_CORE.get()));
+        var rewards=new java.util.ArrayList<ItemStack>();
+        rewards.add(new ItemStack(ModItems.ENDSUSTAIN_CORE.get()));
 
         net.minecraft.resources.ResourceLocation enhancedSharpnessId =
                 new net.minecraft.resources.ResourceLocation("tonsofenchants", "enhanced_sharpness");
@@ -254,15 +169,15 @@ public class ForgeBusEvents {
             EnchantedBookItem.addEnchantment(sharpnessBook,
                     new net.minecraft.world.item.enchantment.EnchantmentInstance(Enchantments.SHARPNESS, 32767));
         }
-        giveFinaleReward(recipient, sharpnessBook);
+        rewards.add(sharpnessBook);
 
         ItemStack powerBook = new ItemStack(Items.ENCHANTED_BOOK);
         EnchantedBookItem.addEnchantment(powerBook,
                 new net.minecraft.world.item.enchantment.EnchantmentInstance(Enchantments.POWER_ARROWS, 32767));
-        giveFinaleReward(recipient, powerBook);
-
-        if (halo != null) giveFinaleReward(recipient, new ItemStack(halo));
-        recipient.sendSystemMessage(Component.literal("末影蘸酱的专属掉落已直接放入你的背包。"));
+        rewards.add(powerBook);
+        if (halo != null) rewards.add(new ItemStack(halo));
+        if (boss.deliverRewards(event.getSource(),recipient,rewards))
+            recipient.sendSystemMessage(Component.literal("末影蘸酱的专属掉落已直接放入你的背包。"));
     }
 
     private static boolean isFinaleExclusiveDrop(ItemStack stack, net.minecraft.world.item.Item halo) {
@@ -278,20 +193,13 @@ public class ForgeBusEvents {
                 || enchantments.getOrDefault(Enchantments.POWER_ARROWS, 0) >= 255;
     }
 
-    private static void giveFinaleReward(ServerPlayer player, ItemStack reward) {
-        if (reward.isEmpty()) return;
-        player.getInventory().placeItemBackInInventory(reward.copy());
-        player.inventoryMenu.broadcastChanges();
-    }
-
-    /**
-     * 终焉伤害目标的死亡事件兜底：以最低优先级执行，撤销其它模组对
-     * LivingDeathEvent 的取消，保证死亡掉落（含 Boss 专属背包奖励）正常发生。
-     * dead 标志在事件 post 之前已置位，本处理器只负责恢复死亡后事。
-     */
+    /** 事件先于原版 dead 写入；只对当前命中的实例撤销取消，不把收到事件视为结算完成。 */
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
     public static void onTerminalDeathFinalization(LivingDeathEvent event) {
-        // 标记判定走 Registry（Tag 仅为对外形态；persistentData 键已废弃）
+        if (event.getEntity() instanceof FinaleEndsustainEntity boss) {
+            event.setCanceled(!boss.permitsDeathEvent(event.getSource()));
+            return;
+        }
         if (com.endsustain.combat.EndsustainTerminal.isMarked(event.getEntity())) {
             event.setCanceled(false);
         }
@@ -314,6 +222,7 @@ public class ForgeBusEvents {
     @SubscribeEvent
     public static void onSkillBossKilled(LivingDeathEvent event) {
         if (!(event.getEntity().level() instanceof ServerLevel)) return;
+        if (event.getEntity() instanceof FinaleEndsustainEntity boss && !boss.claimProgress(event.getSource())) return;
         ResourceLocation typeId = ForgeRegistries.ENTITY_TYPES.getKey(event.getEntity().getType());
         if (typeId == null) return;
         ServerPlayer killer = event.getSource().getEntity() instanceof ServerPlayer sourcePlayer
@@ -375,123 +284,40 @@ public class ForgeBusEvents {
         }
     }
 
-    /** RevelationCage 使用 actuallyHurt 绕过 LivingHurtEvent；在实际扣血后补接尾杀入口。 */
-    @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
-    public static void interceptFinaleDamageAfterActuallyHurt(LivingDamageEvent event) {
-        if (!(event.getEntity() instanceof FinaleEndsustainEntity boss)
-                || boss.isCombatDeathTailStarted() || boss.isCombatDeathTailResolved()
-                || boss.getHealth() > 0.0F) return;
-        if (event.getSource().getEntity() instanceof ServerPlayer player) {
-            boss.setLastHurtByPlayer(player);
-        }
-        boss.setTailKillDoom(true);
-        if (boss.beginCombatDeathTail(event.getSource())) event.setCanceled(true);
-    }
-
-    @SubscribeEvent(priority = EventPriority.HIGHEST)
-    public static void interceptFinaleCombatDeath(LivingHurtEvent event) {
-        if (!(event.getEntity() instanceof FinaleEndsustainEntity boss)
-                || boss.isCombatDeathTailStarted() || boss.isCombatDeathTailResolved()) return;
-        if (event.getAmount() < boss.getHealth()) return;
-        if (event.getSource().getEntity() instanceof ServerPlayer player) boss.setLastHurtByPlayer(player);
-        boss.setTailKillDoom(true);
-        boss.beginCombatDeathTail(event.getSource());
-        event.setCanceled(true);
-    }
-
     @SubscribeEvent(priority = EventPriority.HIGHEST, receiveCanceled = true)
     public static void interceptFinaleCombatDeathEvent(LivingDeathEvent event) {
-        if (!(event.getEntity() instanceof FinaleEndsustainEntity boss)
-                || boss.isCombatDeathTailStarted() || boss.isCombatDeathTailResolved()) return;
-        if (event.getSource().getEntity() instanceof ServerPlayer player) boss.setLastHurtByPlayer(player);
-        boss.setTailKillDoom(true);
-        if (boss.beginCombatDeathTail(event.getSource())) event.setCanceled(true);
-    }
-
-    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
-    public static void onTerminalAttackForced(LivingAttackEvent event) {
-        // 审计 P3 辅助机制：覆盖「防御 Mod 自建 hurt 旁路调用 onLivingAttack」的边缘场景。
-        if (com.endsustain.combat.TerminalStateRegistry.isMarked(event.getEntity())) {
-            event.setCanceled(false);
-        }
-    }
-
-    /** 审计 P4-1：近战入口锁改为模组侧集合——目标自写 persistentData 键不再能免疫入口。 */
-    private static final java.util.Set<UUID> ENTRY_LOCKED = java.util.concurrent.ConcurrentHashMap.newKeySet();
-
-    @SubscribeEvent(priority = EventPriority.HIGHEST)
-    public static void onOverflowBladeAttackEarly(AttackEntityEvent event) {
-        if (!(event.getEntity() instanceof ServerPlayer player)
-                || !(event.getTarget() instanceof LivingEntity target)
-                || !player.getMainHandItem().is(ModItems.ENDSUSTAIN_BLADE.get())
-                || !EndsustainBladeItem.hasOverflowDamage(player)
-                || !ENTRY_LOCKED.add(target.getUUID())
-                || TrueKillUtil.isPending(target)
-                || TrueKillUtil.isWhitelisted(target)) return;
-        try {
-            com.endsustain.EndSustain.LOGGER.info("终焉之刃溢出近战命中：玩家={}，目标={}，游戏分钟={}，基础伤害={}",
-                    player.getGameProfile().getName(), target.getType(),
-                    EndsustainBladeItem.getPlayTimeMinutes(player), EndsustainBladeItem.getBladeDamageLong(player));
-            com.endsustain.combat.KillChainMonitor.log("CHAIN_ENTRY 玩家="
-                    + player.getGameProfile().getName() + " 伤害="
-                    + EndsustainBladeItem.getBladeDamageLong(player));
-            com.endsustain.combat.KillChainMonitor.logTargetState("ENTRY", target, null);
-            TrueKillUtil.forceKill(target, player.damageSources().playerAttack(player), player,
-                    Float.MAX_VALUE, true);
+        if (event.getEntity() instanceof FinaleEndsustainEntity boss && !boss.permitsDeathEvent(event.getSource())) {
+            boss.reportDeathAttempt();
             event.setCanceled(true);
-        } finally {
-            // 无条件释放（remove 幂等）：防 UUID 泄漏与同 UUID 新实体被误锁
-            ENTRY_LOCKED.remove(target.getUUID());
         }
     }
 
-    @SubscribeEvent(priority = EventPriority.LOWEST)
+    /**
+     * 终焉之刃只改变伤害参数，不取消攻击，也不启动目标级死亡事务。
+     * receiveCanceled 仅用于记录第三方取消，不撤销第三方决定。
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
     public static void onEndsustainBladeDamage(LivingHurtEvent event) {
-        DamageSource source = event.getSource();
-        if (!(source.getEntity() instanceof ServerPlayer player)) return;
-
-        ItemStack bladeStack;
-        Entity direct = source.getDirectEntity();
-        if (direct == player && player.getMainHandItem().is(ModItems.ENDSUSTAIN_BLADE.get())) {
-            bladeStack = player.getMainHandItem();
-        } else if (direct instanceof EndsustainBladeEntity blade
-                && blade.getTags().contains(EndsustainBladeItem.THROW_TAG)) {
-            CompoundTag saved = blade.getPersistentData().getCompound(EndsustainBladeItem.STACK_DATA_KEY);
-            if (saved.isEmpty()) return;
-            bladeStack = ItemStack.of(saved);
-        } else {
+        BladeDamagePolicy.SourceKind kind = BladeDamagePolicy.sourceKind(event.getSource());
+        if (kind == BladeDamagePolicy.SourceKind.NONE) return;
+        if (event.isCanceled()) {
+            com.endsustain.combat.KillChainMonitor.log("BLADE_CHAIN_HURT_EVENT_CANCELLED kind=" + kind);
             return;
         }
-
-        long baseDamage = EndsustainBladeItem.getBladeDamageLong(player);
-        float enchantmentBonus = EnchantmentHelper.getDamageBonus(bladeStack, event.getEntity().getMobType());
-        event.setAmount((float) Math.max(0.0D, baseDamage + enchantmentBonus));
-        spawnEchoingStrikeEffect(event.getEntity(), player);
-        com.endsustain.combat.KillChainMonitor.log("DAMAGE_FLOW 基础伤害=" + baseDamage
-                + " 附魔=" + enchantmentBonus + " 溢出=" + (baseDamage > Integer.MAX_VALUE));
-
-        if (baseDamage > Integer.MAX_VALUE && !(event.getEntity() instanceof FinaleEndsustainEntity)) {
-            TrueKillUtil.forceKill(event.getEntity(), player.damageSources().playerAttack(player), player,
-                    2_100_000_000.0F, true);
-        }
+        float before = event.getAmount();
+        float after = BladeDamagePolicy.amountFor(event.getSource(), before);
+        event.setAmount(after);
+        com.endsustain.combat.KillChainMonitor.log("BLADE_CHAIN_HURT_AMOUNT_SET kind=" + kind
+                + " before=" + before + " after=" + after);
     }
 
-    private static void spawnEchoingStrikeEffect(LivingEntity target, LivingEntity owner) {
-        if (!(target.level() instanceof ServerLevel server)) return;
-        try {
-            Class<?> echoClass = Class.forName("io.redspace.ironsspellbooks.entity.spells.EchoingStrikeEntity");
-            Object created = echoClass
-                    .getConstructor(net.minecraft.world.level.Level.class, LivingEntity.class, float.class, float.class)
-                    .newInstance(server, owner, 0.0F, 3.0F);
-            if (created instanceof Entity echo) {
-                echo.setPos(target.getX(), target.getY(), target.getZ());
-                server.addFreshEntity(echo);
-            }
-        } catch (Throwable t) {
-            server.sendParticles(net.minecraft.core.particles.ParticleTypes.REVERSE_PORTAL,
-                    target.getX(), target.getY() + target.getBbHeight() * 0.5D, target.getZ(),
-                    24, 0.6D, 0.6D, 0.6D, 0.12D);
-        }
+    /** 只审计标准死亡事件，不读取或操作死亡实体。 */
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public static void auditEndsustainBladeDeath(LivingDeathEvent event) {
+        BladeDamagePolicy.SourceKind kind = BladeDamagePolicy.sourceKind(event.getSource());
+        if (kind == BladeDamagePolicy.SourceKind.NONE) return;
+        com.endsustain.combat.KillChainMonitor.log("BLADE_CHAIN_DEATH_EVENT kind=" + kind
+                + " canceled=" + event.isCanceled());
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
@@ -510,20 +336,22 @@ public class ForgeBusEvents {
     private static boolean isFinaleDamage(DamageSource source) {
         Entity attacker = source.getEntity();
         Entity direct = source.getDirectEntity();
-        return attacker instanceof FinaleEndsustainEntity
-                || direct instanceof FinaleEndsustainEntity
-                || direct instanceof SpellProjectile
-                || direct instanceof EndsustainBladeEntity;
+        // Only legacy player weapons retain their original damage handling.
+        return !(attacker instanceof FinaleEndsustainEntity) && !(direct instanceof FinaleEndsustainEntity)
+                && (direct instanceof SpellProjectile || direct instanceof EndsustainBladeEntity
+                || direct instanceof EndsustainBladeDamageCarrierEntity);
     }
 
     @SubscribeEvent
     public static void onRegisterCommands(RegisterCommandsEvent event) {
+        for (var skill : com.endsustain.entity.boss.FinaleSkill.ALL) {
+            event.getDispatcher().register(Commands.literal("endsustain_test_"+skill.id)
+                    .requires(source -> source.hasPermission(2)).executes(ctx -> testSkill(ctx.getSource(),skill)));
+        }
         event.getDispatcher().register(Commands.literal("endsustain_test_ultimate")
-                .requires(source -> source.hasPermission(2))
-                .executes(ctx -> triggerNearestFinaleUltimate(ctx.getSource())));
+                .requires(source -> source.hasPermission(2)).executes(ctx -> testSkill(ctx.getSource(), com.endsustain.entity.boss.FinaleSkill.ULTIMATE)));
         event.getDispatcher().register(Commands.literal("endsustain_test_charm")
-                .requires(source -> source.hasPermission(2))
-                .executes(ctx -> triggerNearestFinaleCharm(ctx.getSource())));
+                .requires(source -> source.hasPermission(2)).executes(ctx -> testSkill(ctx.getSource(), com.endsustain.entity.boss.FinaleSkill.RING)));
         // 测试指令：一键解锁全部故事幕与技能阶位
         event.getDispatcher().register(Commands.literal("endsustain_unlock_all")
                 .requires(source -> source.hasPermission(2))
@@ -547,87 +375,21 @@ public class ForgeBusEvents {
                 }));
     }
 
-    private static int triggerNearestFinaleCharm(net.minecraft.commands.CommandSourceStack source) {
-        ServerLevel level = source.getLevel();
-        var origin = source.getPosition();
-        ServerPlayer nearestPlayer = null;
-        double nearestPlayerDist = Double.MAX_VALUE;
-        for (ServerPlayer player : level.players()) {
-            if (!player.isAlive() || player.isSpectator()) continue;
-            double dist = player.distanceToSqr(origin);
-            if (dist < nearestPlayerDist) {
-                nearestPlayerDist = dist;
-                nearestPlayer = player;
-            }
-        }
-        if (nearestPlayer == null) {
-            source.sendFailure(Component.literal("未找到可作为魅惑目标的玩家"));
+    private static int testSkill(net.minecraft.commands.CommandSourceStack source,com.endsustain.entity.boss.FinaleSkill skill) {
+        Vec3 origin=source.getPosition();
+        var boss=source.getLevel().getEntitiesOfClass(FinaleEndsustainEntity.class,
+                net.minecraft.world.phys.AABB.ofSize(origin,256,256,256),FinaleEndsustainEntity::isAlive)
+                .stream().min(java.util.Comparator.comparingDouble(e -> e.distanceToSqr(origin))).orElse(null);
+        if (boss!=null && skill==com.endsustain.entity.boss.FinaleSkill.BARRAGE && !boss.phaseAllows(skill)) {
+            source.sendFailure(Component.literal("回生连弩仅在第三阶段可用"));
             return 0;
         }
-
-        FinaleEndsustainEntity nearestBoss = null;
-        double nearestBossDist = Double.MAX_VALUE;
-        for (FinaleEndsustainEntity boss : level.getEntitiesOfClass(FinaleEndsustainEntity.class,
-                net.minecraft.world.phys.AABB.ofSize(origin, 256.0D, 256.0D, 256.0D),
-                FinaleEndsustainEntity::isAlive)) {
-            double dist = boss.distanceToSqr(origin);
-            if (dist < nearestBossDist) {
-                nearestBossDist = dist;
-                nearestBoss = boss;
-            }
-        }
-        if (nearestBoss == null) {
-            source.sendFailure(Component.literal("未在 128 格内找到落幕之终焉 Boss"));
+        Player target=boss==null ? null : boss.findNearestPlayerInFollowRange();
+        if (target==null || !boss.forceSkill(target,skill)) {
+            source.sendFailure(Component.literal("未找到可战斗的末影蘸酱、有效生存/冒险玩家或安全路径"));
             return 0;
         }
-
-        nearestBoss.setTarget(nearestPlayer);
-        nearestBoss.beginCharm(nearestPlayer);
-        String targetName = nearestPlayer.getGameProfile().getName();
-        source.sendSuccess(() -> Component.literal("已强制最近的落幕之终焉对最近玩家 "
-                + targetName + " 释放魅惑+终结技组合"), true);
-        return Command.SINGLE_SUCCESS;
-    }
-
-    private static int triggerNearestFinaleUltimate(net.minecraft.commands.CommandSourceStack source) {
-        ServerLevel level = source.getLevel();
-        var origin = source.getPosition();
-        ServerPlayer nearestPlayer = null;
-        double nearestPlayerDist = Double.MAX_VALUE;
-        for (ServerPlayer player : level.players()) {
-            if (!player.isAlive() || player.isSpectator()) continue;
-            double dist = player.distanceToSqr(origin);
-            if (dist < nearestPlayerDist) {
-                nearestPlayerDist = dist;
-                nearestPlayer = player;
-            }
-        }
-        if (nearestPlayer == null) {
-            source.sendFailure(Component.literal("未找到可作为必杀目标的玩家"));
-            return 0;
-        }
-
-        FinaleEndsustainEntity nearestBoss = null;
-        double nearestBossDist = Double.MAX_VALUE;
-        for (FinaleEndsustainEntity boss : level.getEntitiesOfClass(FinaleEndsustainEntity.class,
-                net.minecraft.world.phys.AABB.ofSize(origin, 256.0D, 256.0D, 256.0D),
-                FinaleEndsustainEntity::isAlive)) {
-            double dist = boss.distanceToSqr(origin);
-            if (dist < nearestBossDist) {
-                nearestBossDist = dist;
-                nearestBoss = boss;
-            }
-        }
-        if (nearestBoss == null) {
-            source.sendFailure(Component.literal("未在 128 格内找到落幕之终焉 Boss"));
-            return 0;
-        }
-
-        nearestBoss.setTarget(nearestPlayer);
-        nearestBoss.beginUltimate(nearestPlayer);
-        String targetName = nearestPlayer.getGameProfile().getName();
-        source.sendSuccess(() -> Component.literal("已强制最近的落幕之终焉对最近玩家 "
-                + targetName + " 释放必杀技"), true);
+        source.sendSuccess(() -> Component.literal("末影蘸酱 · "+skill.title), true);
         return Command.SINGLE_SUCCESS;
     }
 }

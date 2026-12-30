@@ -1,7 +1,7 @@
 package com.endsustain.entity.boss;
 
-import com.endsustain.combat.TrueKillUtil;
 import com.endsustain.entity.ModEntities;
+import com.endsustain.entity.projectile.EndsustainBladeDamageCarrierEntity;
 import com.endsustain.item.ModItems;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.protocol.Packet;
@@ -13,11 +13,9 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.MoverType;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.ItemSupplier;
 import net.minecraft.world.entity.projectile.Projectile;
-import net.minecraft.world.entity.projectile.ProjectileUtil;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
@@ -36,7 +34,6 @@ import java.util.Set;
 import java.util.UUID;
 
 public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
-    private static final double HOMING_STRENGTH = 0.22D;
     private static final String CARRIED_STACK_KEY = "CarriedBlade";
     private static final Map<UUID, BladePresence> PRESENCE = new HashMap<>();
 
@@ -79,7 +76,6 @@ public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
     }
 
     @Nullable private LivingEntity ownerLiving;
-    @Nullable private LivingEntity trackedTarget;
     private ItemStack carriedStack = ItemStack.EMPTY;
     @Nullable private UUID ownerPlayerUuid;
     private boolean returning;
@@ -88,6 +84,8 @@ public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
     private int returnCooldown;
     private int returnTicks;
     private int missingOwnerTicks;
+    private UUID damageCarrierUuid;
+    /** 只用于终焉 Boss 自身的刀气路径去重；玩家投掷链不枚举目标。 */
     private final Set<UUID> pathKilledEntities = new HashSet<>();
 
     public EndsustainBladeEntity(EntityType<? extends EndsustainBladeEntity> type, Level level) {
@@ -95,21 +93,31 @@ public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
         this.noCulling = true;
     }
 
-    public EndsustainBladeEntity(Level level, FinaleEndsustainEntity owner, LivingEntity target) {
-        this(ModEntities.ENDSUSTAIN_BLADE_ENTITY.get(), level);
-        this.ownerLiving = owner;
-        this.trackedTarget = target;
-        this.setOwner(owner);
-        this.setPos(owner.getX(), owner.getEyeY() - 0.15D, owner.getZ());
-        this.setDeltaMovement(target.getEyePosition().subtract(this.position()).normalize().scale(2.8D));
+    /** Boss casts use a straight, non-returning blade. Never enter the player weapon's inventory/overflow path. */
+    public EndsustainBladeEntity(FinaleEndsustainEntity owner, Vec3 grip, Vec3 aim) {
+        this(ModEntities.ENDSUSTAIN_BLADE_ENTITY.get(), owner.level());
+        ownerLiving = owner;
+        setOwner(owner);
+        setPos(grip);
+        // Preserve the boss blade's 22-frame reach even as the throw and recovery get faster.
+        int flight=owner.cast().tempo().ticks(22);
+        setDeltaMovement(aim.subtract(grip).normalize().scale(1.35*22/flight));
+        rotateToMovement();
     }
+    @Override public boolean shouldBeSaved() { return playerChargedThrow && super.shouldBeSaved(); }
 
     public EndsustainBladeEntity(Level level, Player owner, ItemStack carriedStack) {
+        this(level, owner, carriedStack, null);
+    }
+
+    public EndsustainBladeEntity(Level level, Player owner, ItemStack carriedStack, UUID damageCarrierUuid) {
         this(ModEntities.ENDSUSTAIN_BLADE_ENTITY.get(), level);
         this.ownerLiving = owner;
         this.ownerPlayerUuid = owner.getUUID();
         this.playerChargedThrow = true;
         this.carriedStack = carriedStack.copy();
+        this.damageCarrierUuid = damageCarrierUuid;
+        this.noPhysics = true;
         this.setOwner(owner);
         this.setPos(owner.getX(), owner.getEyeY() - 0.15D, owner.getZ());
     }
@@ -119,6 +127,12 @@ public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
         super.tick();
         if (this.level().isClientSide) return;
 
+        if (!playerChargedThrow) {
+            if (ownerLiving instanceof FinaleEndsustainEntity boss && boss.canFight() && tickCount<=boss.cast().tempo().ticks(22)
+                    && boss.level()==level() && boss.getAttackState()==FinaleSkill.THROW) tickFinisher(boss);
+            else discard();
+            return;
+        }
         if (this.ownerLiving == null) {
             Entity realOwner = this.getOwner();
             if (realOwner instanceof LivingEntity living) this.ownerLiving = living;
@@ -182,63 +196,68 @@ public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
         if (this.returning) {
             tickReturn();
         } else {
-            if (this.trackedTarget != null && this.trackedTarget.isAlive()) homeToTarget();
-            killAlongChargedPath();
-            HitResult hit = ProjectileUtil.getHitResultOnMoveVector(this, this::canHitEntity);
-            if (hit.getType() != HitResult.Type.MISS) {
-                this.onHit(hit);
-                return;
+            EndsustainBladeDamageCarrierEntity carrier = damageCarrier();
+            if (carrier == null || carrier.isRemoved()) {
+                beginReturn(0);
+            } else {
+                // 视觉刀体只跟随标准 AbstractArrow 载体，不做目标枚举或目标伤害调用。
+                setPos(carrier.getX(), carrier.getY(), carrier.getZ());
+                setDeltaMovement(carrier.getDeltaMovement());
+                rotateToMovement();
             }
-            // Boss 发射的刀保留原有生命周期。
-            if (!this.playerChargedThrow && this.tickCount > 120) beginReturn(0);
         }
 
-        this.move(MoverType.SELF, this.getDeltaMovement());
-        rotateToMovement();
         this.hurtMarked = true;
     }
 
-    private void homeToTarget() {
-        if (this.trackedTarget == null) return;
-        Vec3 motion = this.getDeltaMovement();
-        Vec3 currentDir = motion.lengthSqr() > 1.0E-6D ? motion.normalize() : new Vec3(0.0D, 0.0D, 1.0D);
-        Vec3 toTarget = this.trackedTarget.getEyePosition().subtract(this.position()).normalize();
-        Vec3 newDir = slerp(currentDir, toTarget, HOMING_STRENGTH).normalize();
-        this.setDeltaMovement(newDir.scale(Math.max(2.8D, motion.length())));
+    private EndsustainBladeDamageCarrierEntity damageCarrier() {
+        if (damageCarrierUuid == null || !(level() instanceof ServerLevel server)) return null;
+        Entity entity = server.getEntity(damageCarrierUuid);
+        return entity instanceof EndsustainBladeDamageCarrierEntity carrier ? carrier : null;
     }
 
-    private void killAlongChargedPath() {
-        if (!this.playerChargedThrow || !(this.ownerLiving instanceof Player owner)) return;
-        Vec3 start = this.position();
-        Vec3 end = start.add(this.getDeltaMovement());
-        AABB path = new AABB(start, end).inflate(6.0D);
-        for (LivingEntity target : this.level().getEntitiesOfClass(LivingEntity.class, path,
-                living -> living.isAlive()
-                        && !(living instanceof com.endsustain.entity.companion.SmallZhanjiangCompanionEntity)
-                        && living != owner
-
-                        && !living.getUUID().equals(owner.getUUID())
-                        && !this.pathKilledEntities.contains(living.getUUID()))) {
-            this.pathKilledEntities.add(target.getUUID());
-            boolean overflow = owner instanceof ServerPlayer serverPlayer
-                    && com.endsustain.item.weapon.EndsustainBladeItem.hasOverflowDamage(serverPlayer);
-            if (target instanceof FinaleEndsustainEntity boss && overflow) {
-                net.minecraft.world.damagesource.DamageSource source = this.damageSources().playerAttack(owner);
-                boss.beginCombatDeathTail(source);
-            } else {
-                // 使用玩家攻击源：loot 上下文的 killer 正确，killed_by_player 条件掉落完整生效。
-                TrueKillUtil.forceKill(target, this.damageSources().playerAttack(owner), owner,
-                        (float) Integer.MAX_VALUE, overflow);
-            }
+    private void tickFinisher(FinaleEndsustainEntity boss) {
+        ServerLevel server=(ServerLevel)level();
+        Vec3 from=position(), velocity=getDeltaMovement();
+        var wall=server.clip(new net.minecraft.world.level.ClipContext(from,from.add(velocity),
+                net.minecraft.world.level.ClipContext.Block.COLLIDER,net.minecraft.world.level.ClipContext.Fluid.NONE,this));
+        Vec3 end=wall.getLocation();
+        // Resolve the first body BEFORE the aura. Neither test extends through the first wall or victim.
+        var players=server.getEntitiesOfClass(ServerPlayer.class,new AABB(from,end).inflate(BladeSweep.RADIUS),boss::validTarget);
+        ServerPlayer direct=null;
+        for (var player:players) {
+            AABB box=player.getBoundingBox();
+            if (box.contains(from)) { direct=player; end=from; break; }
+            var hit=box.clip(from,end);
+            if (hit.isPresent()) { direct=player; end=hit.get(); }
         }
+        Vec3 segment=end.subtract(from);
+        for (var player:players) {
+            if (player==direct || pathKilledEntities.contains(player.getUUID())) continue;
+            Vec3 center=player.getBoundingBox().getCenter();
+            Vec3 delta=center.subtract(from);
+            if (!BladeSweep.grazed(delta.x,delta.y,delta.z,segment.x,segment.y,segment.z)) continue;
+            double t=BladeSweep.closest(delta.x,delta.y,delta.z,segment.x,segment.y,segment.z);
+            if (server.clip(new net.minecraft.world.level.ClipContext(from.add(segment.scale(t)),center,
+                    net.minecraft.world.level.ClipContext.Block.COLLIDER,net.minecraft.world.level.ClipContext.Fluid.NONE,this))
+                    .getType()!=HitResult.Type.MISS) continue;
+            pathKilledEntities.add(player.getUUID());
+            com.endsustain.combat.FinaleDamage.deduct(boss,player,player.getHealth()-BladeSweep.remaining(player.getHealth()));
+            FinaleModifiers.disarm(player);
+        }
+        setPos(end);
+        server.sendParticles(net.minecraft.core.particles.ParticleTypes.END_ROD,end.x,end.y,end.z,3,.06,.06,.06,.01);
+        if (direct!=null) {
+            discard();
+            com.endsustain.combat.FinaleDamage.deduct(boss,direct,direct.getHealth());
+        } else if (wall.getType()!=HitResult.Type.MISS) discard();
     }
 
-    private static Vec3 slerp(Vec3 a, Vec3 b, double t) {
-        double dot = Math.max(-0.999D, Math.min(0.999D, a.dot(b)));
-        double theta = Math.acos(dot) * t;
-        Vec3 perpendicular = b.subtract(a.scale(dot));
-        if (perpendicular.lengthSqr() < 1.0E-6D) return b;
-        return a.scale(Math.cos(theta)).add(perpendicular.normalize().scale(Math.sin(theta)));
+    boolean belongsToBlade(Player owner) {
+        return playerChargedThrow && getOwner()==owner && owner.getUUID().equals(ownerPlayerUuid)
+                && getTags().contains(com.endsustain.item.weapon.EndsustainBladeItem.THROW_TAG)
+                && ItemStack.of(getPersistentData().getCompound(com.endsustain.item.weapon.EndsustainBladeItem.STACK_DATA_KEY))
+                        .is(ModItems.ENDSUSTAIN_BLADE.get());
     }
 
     private void rotateToMovement() {
@@ -257,16 +276,7 @@ public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
             return;
         }
 
-        float damage = this.ownerLiving instanceof FinaleEndsustainEntity
-                ? (hit instanceof Player ? 42.0F : 28.0F)
-                : 1.0F;
-        hit.invulnerableTime = 0;
-        if (this.ownerLiving instanceof Player) {
-            hit.hurt(this.damageSources().trident(this, this.ownerLiving), damage);
-        } else {
-            hit.hurt(this.damageSources().mobAttack(this.ownerLiving), damage);
-        }
-        hit.invulnerableTime = 0;
+        // 可见刀体只负责返回；玩家投掷伤害由标准 AbstractArrow 载体处理，Boss 路径由自身技能逻辑处理。
         beginReturn(2);
     }
 
@@ -377,6 +387,9 @@ public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
         if (this.ownerPlayerUuid != null) {
             tag.putUUID("OwnerPlayer", this.ownerPlayerUuid);
         }
+        if (this.damageCarrierUuid != null) {
+            tag.putUUID("DamageCarrier", this.damageCarrierUuid);
+        }
         if (!this.carriedStack.isEmpty()) {
             tag.put(CARRIED_STACK_KEY, this.carriedStack.save(new CompoundTag()));
         }
@@ -392,6 +405,9 @@ public class EndsustainBladeEntity extends Projectile implements ItemSupplier {
         this.missingOwnerTicks = tag.getInt("MissingOwnerTicks");
         if (tag.hasUUID("OwnerPlayer")) {
             this.ownerPlayerUuid = tag.getUUID("OwnerPlayer");
+        }
+        if (tag.hasUUID("DamageCarrier")) {
+            this.damageCarrierUuid = tag.getUUID("DamageCarrier");
         }
         if (tag.contains(CARRIED_STACK_KEY, CompoundTag.TAG_COMPOUND)) {
             this.carriedStack = ItemStack.of(tag.getCompound(CARRIED_STACK_KEY));
