@@ -4,6 +4,7 @@ import com.endsustain.entity.projectile.EndsustainBladeDamageCarrierEntity;
 import com.endsustain.item.ModItems;
 import com.endsustain.item.weapon.EndsustainBladeItem;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
@@ -13,7 +14,7 @@ import net.minecraft.server.level.ServerPlayer;
  * 终焉之刃的纯攻击方伤害策略。
  *
  * <p>该类不接收目标实体，也不执行任何目标实体方法；它只判断攻击来源并返回有限伤害参数。
- * 目标最终仍由原版 hurt/die/tickDeath 生命周期处理。</p>
+ * 原生结算优先，溢出命中的存活复核由 BladeKillChain 处理。</p>
  */
 public final class BladeDamagePolicy {
     /** 参考 Boss Whackers 的有限超高伤害；禁止使用 Float.MAX_VALUE。 */
@@ -59,10 +60,12 @@ public final class BladeDamagePolicy {
         ServerPlayer player = sourcePlayer(source);
         if (player == null) return SourceKind.NONE;
         Entity direct = source.getDirectEntity();
-        if (direct == player && player.getMainHandItem().is(ModItems.ENDSUSTAIN_BLADE.get())) {
+        if (direct == player && source.is(DamageTypes.PLAYER_ATTACK)
+                && player.getMainHandItem().is(ModItems.ENDSUSTAIN_BLADE.get())) {
             return SourceKind.MELEE;
         }
-        if (direct instanceof EndsustainBladeDamageCarrierEntity carrier && carrier.belongsTo(player)) {
+        if (direct instanceof EndsustainBladeDamageCarrierEntity carrier && source.is(DamageTypes.ARROW)
+                && carrier.belongsTo(player)) {
             return SourceKind.CARRIER;
         }
         return SourceKind.NONE;

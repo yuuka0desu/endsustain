@@ -43,7 +43,7 @@ public final class TrueKillUtil {
             }
             if (access.endsustain$deathTransactionStarted() || !player.isAlive()) return;
             try {
-                EndsustainTerminal.begin(target, source, attacker, access);
+                EndsustainTerminal.begin(target, source, attacker, access, damage);
             } finally {
                 // ServerPlayer.die does not set LivingEntity.dead. Only the actual death hook is authoritative.
                 if (!access.endsustain$terminalEventStarted()) {
@@ -58,7 +58,7 @@ public final class TrueKillUtil {
         try {
             if (profile.premarksDead()) access.endsustain$watchPrematureDeath();
             KillChainMonitor.log("终焉分析 id=" + target.getId() + " " + profile);
-            EndsustainTerminal.begin(target, source, attacker, access);
+            EndsustainTerminal.begin(target, source, attacker, access, damage);
         } catch (RuntimeException | LinkageError ex) {
             EndsustainTerminal.failed(target, "首次死亡", ex);
         } finally {
@@ -80,21 +80,32 @@ public final class TrueKillUtil {
     }
 
     public static void clearAll() {
+        BladeKillChain.clear();
         for (var pending : PENDING.values()) pending.access.endsustain$setTerminal(false);
         PENDING.clear();
     }
 
     public static void tickPendingDeaths(MinecraftServer server) {
+        BladeKillChain.finishHits(server);
         if (PENDING.isEmpty()) return;
         // Death/loot callbacks can start another transaction during this iteration.
         for (LivingEntity target : List.copyOf(PENDING.keySet())) {
             Pending entry = PENDING.get(target);
             if (entry == null || entry.level.getServer() != server) continue;
             var access = entry.access;
-            var next = entry.progress.observe(target.level() == entry.level && indexed(entry.level, target),
-                    target.isRemoved(), access.endsustain$deathTransactionStarted() && !access.endsustain$prematureDeath(),
-                    access.endsustain$terminalLootStarted(), target.deathTime);
+            if (target.level() != entry.level || !indexed(entry.level, target)) {
+                KillChainMonitor.log("BLADE_FINISHED id=" + target.getId() + " event=" + access.endsustain$terminalEventStarted()
+                        + " loot=" + access.endsustain$terminalLootStarted());
+                cancelPending(target);
+                continue;
+            }
+            boolean advanced = target.getEntityData() instanceof TerminalDataAccess data && data.endsustain$takeProgress();
+            var next = entry.progress.observe(true, target.isRemoved(),
+                    access.endsustain$deathTransactionStarted() && !access.endsustain$prematureDeath(),
+                    access.endsustain$terminalLootStarted(), target.deathTime, advanced);
             try {
+                if (!access.endsustain$terminalEventStarted() && entry.source.getEntity() instanceof ServerPlayer player
+                        && !player.isRemoved() && player.level() == entry.level) target.setLastHurtByPlayer(player);
                 if (next != DeathProgress.Step.WAIT) KillChainMonitor.log("终焉结算 id=" + target.getId()
                         + " step=" + next + " event=" + access.endsustain$terminalEventStarted()
                         + " loot=" + access.endsustain$terminalLootStarted() + " timer=" + target.deathTime);

@@ -30,6 +30,25 @@ public final class FinaleLedgerTest {
         require(!foreign.get() && grant.claimExperience() && !grant.claimExperience());
         require(grant.claimReward() && !grant.claimReward() && grant.enterDelivery() && !grant.enterDelivery());
     }
+    private static void weaponExemptions(FinaleLedger ledger) throws Exception {
+        float excess = 1.0E11F;
+        Binding terminal = fresh(), family = fresh(), ordinary = fresh();
+        for (var id : new Binding[]{terminal, family, ordinary}) require(send(ledger,id,0,OPEN,0).accepted());
+        require(send(ledger,terminal,1,CHECK_BLADE,excess).accepted());
+        require(send(ledger,terminal,1,AFTER_HURT,excess).accepted());
+        var end = send(ledger,terminal,1,BLADE,excess);
+        require(end.accepted() && end.state().mode()==CURTAIN && end.state().hp()==1);
+        require(send(ledger,family,1,CHECK_HEAVY,excess).accepted());
+        require(send(ledger,family,1,AFTER_HURT,excess).accepted());
+        var capped = send(ledger,family,1,HIT,excess);
+        require(!capped.accepted() && capped.state().equals(INITIAL));
+        require(send(ledger,family,2,CHECK_HEAVY,1200).accepted());
+        require(send(ledger,family,2,AFTER_HURT,1200).accepted());
+        require(send(ledger,family,2,HIT,1200).state().hp()==118800);
+        require(!send(ledger,family,3,CHECK_BLADE,excess).accepted());
+        require(send(ledger,family,32,CHECK,excess).state().mode()==CHEATED);
+        require(send(ledger,ordinary,1,CHECK,excess).state().mode()==CHEATED);
+    }
     private static void restart(Path root) throws Exception {
         Binding b=fresh(), next=restore(b), ritual=fresh();
         UUID player=UUID.randomUUID();
@@ -41,6 +60,7 @@ public final class FinaleLedgerTest {
         var p=new FinaleLedger(root);
         try (p) {
             require(p.pid()!=ProcessHandle.current().pid());
+            weaponExemptions(p);
             require(send(p,b,0,OPEN,0).state().equals(INITIAL));
             require(send(p,b,1,CHECK,480).accepted());
             require(send(p,b,1,AFTER_HURT,480).accepted());

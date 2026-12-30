@@ -82,16 +82,31 @@ public final class DeathProgressTest {
         for (boolean dead : new boolean[]{false, true}) {
             var loot = new DeathProgress(animation);
             for (int i=1; i<=300; i++) check(loot.observe(true, false, dead, true, i) == WAIT);
-            for (int i=1; i<100; i++) check(loot.observe(true, false, dead, true, 300) == WAIT);
+            for (int i=1; i<200; i++) check(loot.observe(true, false, dead, true, 300) == WAIT);
             check(loot.observe(true, false, dead, true, 300) == REMOVE);
         }
         var stalled = new DeathProgress(ordinary);
         for (int i=0; i<23; i++) check(stalled.observe(true, false, true, false, 0) == WAIT);
         check(stalled.observe(true, false, true, false, 0) == REMOVE);
-        var runaway = new DeathProgress(animation);
-        for (int i=1; i<1200; i++) check(runaway.observe(true, false, false, false, i) == WAIT);
-        check(runaway.observe(true, false, false, false, 1200) == BASE_DEATH);
-        check(runaway.observe(true, false, true, true, 1201) == REMOVE);
+        var longDeath = new DeathProgress(animation);
+        for (int i=1; i<=1600; i++) check(longDeath.observe(true, false, false, false, i) == WAIT);
+        check(longDeath.observe(false, true, true, true, 1601) == FINISHED);
+        var countdown = new DeathProgress(animation);
+        for (int i=0; i<760; i++) check(countdown.observe(true, false, false, false, 0, true) == WAIT);
+        for (int i=1; i<200; i++) check(countdown.observe(true, false, false, false, 0) == WAIT);
+        check(countdown.observe(true, false, false, false, 0) == BASE_DEATH);
+        for (int i=1; i<200; i++) check(countdown.observe(true, false, true, true, 0) == WAIT);
+        check(countdown.observe(true, false, true, true, 0) == REMOVE);
+        var read = new TerminalDataAccess.Read<Object>();
+        Object slot = new Object();
+        check(read.resolve(10) == null);
+        read.record(slot, 10);
+        read.record(slot, 10);
+        check(read.resolve(10) == slot);
+        check(read.resolve(11) == null);
+        check(read.resolve(Float.NaN) == null);
+        read.record(new Object(), 10);
+        check(read.resolve(10) == null);
         System.out.println("Terminal death checks: " + checks);
     }
 }

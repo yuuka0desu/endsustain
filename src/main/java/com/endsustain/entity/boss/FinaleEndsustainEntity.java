@@ -3,6 +3,7 @@ package com.endsustain.entity.boss;
 import com.endsustain.combat.TrueKillUtil;
 import com.endsustain.compat.goety.ClosingRitualCompat;
 import com.endsustain.item.ModItems;
+import com.endsustain.entity.projectile.EndsustainBladeDamageCarrierEntity;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.network.chat.Component;
@@ -471,25 +472,24 @@ public class FinaleEndsustainEntity extends Monster implements GeoEntity {
                     || name.startsWith("net.minecraft.commands.CommandFunction$") || name.startsWith("net.minecraft.server.commands.");
         }));
     }
-    private static boolean bladeAttack(DamageSource source,ServerPlayer player) {
-        if (source.getDirectEntity() instanceof EndsustainBladeEntity blade)
+    private boolean bladeAttack(DamageSource source,ServerPlayer player) {
+        Entity direct=source.getDirectEntity();
+        if (direct instanceof EndsustainBladeDamageCarrierEntity carrier)
+            return source.is(DamageTypes.ARROW) && carrier.isBladeImpact(player,this);
+        if (direct instanceof EndsustainBladeEntity blade)
             return blade.getClass()==EndsustainBladeEntity.class && !blade.isRemoved() && blade.level()==player.level()
                     && blade.belongsToBlade(player) && COMMAND_CONTEXT.walk(frames -> frames.skip(2).findFirst()
                     .map(frame -> frame.getDeclaringClass()==EndsustainBladeEntity.class).orElse(false));
-        return source.getDirectEntity()==player && source.is(DamageTypes.PLAYER_ATTACK)
+        // 其他模组可在 attack 与 hurt 间插入回调，不能依赖固定栈深。
+        return direct==player && source.is(DamageTypes.PLAYER_ATTACK)
                 && player.getMainHandItem().is(ModItems.ENDSUSTAIN_BLADE.get())
-                && COMMAND_CONTEXT.walk(frames -> frames.skip(2).findFirst().map(frame -> frame.getDeclaringClass()==Player.class
-                && (frame.getMethodName().equals("attack") || frame.getMethodName().equals("m_5706_"))).orElse(false));
+                && COMMAND_CONTEXT.walk(frames -> frames.anyMatch(frame -> frame.getDeclaringClass()==Player.class
+                && (frame.getMethodName().equals("attack") || frame.getMethodName().equals("m_5706_"))));
     }
-    /** 落幕之刃（finale_blade）的全部武器：只豁免 90% 单次伤害反作弊线，仍受限伤（1%）与阶段锁血。 */
+    /** 落幕之刃只豁免 90% 反作弊线，保留 1% 限伤与阶段锁血。 */
     private static boolean finaleBladeAttack(DamageSource source,ServerPlayer player) {
-        if (source.getEntity()!=player) return false;
-        // 落幕之刃 SA 直接造成的伤害（喵切、猪咪剑等）：调用栈来自 com.finale.*。
-        if (COMMAND_CONTEXT.walk(frames -> frames.anyMatch(frame -> frame.getClassName().startsWith("com.finale."))))
-            return true;
-        // 持落幕之刃武器（剑气/幻影剑等投射物命中时主手仍是该刀）。
         return com.endsustain.compat.CompatHandler.hasFinaleBlade()
-                && FinaleBladeWeaponCompat.holdsFinaleBlade(player);
+                && FinaleBladeWeaponCompat.isAttack(source,player);
     }
     private boolean permit(int op,float amount) {
         if (op!=DEATH_REQUEST && op!=UNAUTHORIZED && unconfirmedDeath()) op=DEATH_REQUEST;

@@ -1,20 +1,21 @@
 package com.endsustain.entity.projectile;
 
 import com.endsustain.combat.BladeDamagePolicy;
+import com.endsustain.combat.BladeKillChain;
 import com.endsustain.entity.ModEntities;
 import com.endsustain.item.weapon.EndsustainBladeItem;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.projectile.AbstractArrow;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
 
 /**
- * 玩家投掷终焉之刃的标准伤害载体。
- *
- * <p>该实体不覆写命中目标逻辑，碰撞和伤害由 AbstractArrow 父类完成；本类只保存攻击方物品信息和自身生命周期。</p>
+ * 标准投掷伤害载体。只记录实际碰撞，穿透和受伤处理仍由父类完成。
  */
 public class EndsustainBladeDamageCarrierEntity extends AbstractArrow {
     private ItemStack bladeStack = ItemStack.EMPTY;
@@ -56,6 +57,29 @@ public class EndsustainBladeDamageCarrierEntity extends AbstractArrow {
     @Override
     public boolean shouldBeSaved() {
         return false;
+    }
+
+    private Entity impactTarget;
+
+    /** 仅本次碰撞授权；换手不影响已掷出的刀，其他伤害不能借用同一载体。 */
+    public final boolean isBladeImpact(ServerPlayer player, Entity target) {
+        return getClass() == EndsustainBladeDamageCarrierEntity.class && impactTarget == target
+                && !isRemoved() && level() == player.level() && belongsTo(player);
+    }
+
+    @Override
+    protected void onHitEntity(EntityHitResult result) {
+        if (!(getOwner() instanceof ServerPlayer player) || !belongsTo(player)) {
+            super.onHitEntity(result);
+            return;
+        }
+        BladeKillChain.capture(result.getEntity(), damageSources().arrow(this, player));
+        impactTarget = result.getEntity();
+        try {
+            super.onHitEntity(result);
+        } finally {
+            impactTarget = null;
+        }
     }
 
     @Override

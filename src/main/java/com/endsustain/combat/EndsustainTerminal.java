@@ -15,13 +15,37 @@ public final class EndsustainTerminal {
         return entity instanceof TerminalDeathStateAccess access && access.endsustain$isTerminal();
     }
 
-    static void begin(LivingEntity target, DamageSource source, LivingEntity attacker, TerminalDeathStateAccess access) {
+    static void begin(LivingEntity target, DamageSource source, LivingEntity attacker,
+                      TerminalDeathStateAccess access, float damage) {
+        if (access.endsustain$deathTransactionStarted() || target.isDeadOrDying()) return;
         access.endsustain$setTerminal(true);
-        if (access.endsustain$deathTransactionStarted()) return;
+        access.endsustain$setTerminalSource(source);
         if (attacker instanceof Player player) target.setLastHurtByPlayer(player);
-        // Commit only the vanilla HP slot. Do not simulate a death by lying in getHealth().
+        target.setLastHurtByMob(attacker);
+        target.invulnerableTime = 0;
+        target.setAbsorptionAmount(0F);
+
+        // L0/L1：原攻击已经走过伤害管道。仅对幸存者锁定本次事务，不重放原攻击。
+        if (!(target instanceof ServerPlayer)) {
+            // L2：保留原攻击者和直接来源，给目标一次通过原版伤害完成结算的机会。
+            DamageSource fallback = new DamageSource(target.damageSources().genericKill().typeHolder(),
+                    source.getDirectEntity(), attacker);
+            try {
+                target.hurt(fallback, BladeDamagePolicy.sanitize(damage));
+            } catch (RuntimeException | LinkageError failure) {
+                failed(target, "L2", failure);
+            }
+            if (target.isRemoved() || access.endsustain$deathTransactionStarted()
+                    || access.endsustain$terminalEventStarted() || target.isDeadOrDying() || target.deathTime > 0) return;
+        }
+
+        // L3：独立血量与原版槽分开处理。只发起一次死亡，之后由演出和看门狗接管。
+        float remaining = target.getHealth();
+        if (Float.isFinite(remaining) && remaining > 0) target.getCombatTracker().recordDamage(source, remaining);
         access.endsustain$zeroTerminalHealth();
-        if (!target.isRemoved() && !access.endsustain$deathTransactionStarted()) target.die(source);
+        KillChainMonitor.logTargetState("BLADE_L3", target, null);
+        if (!target.isRemoved() && !access.endsustain$deathTransactionStarted()
+                && !access.endsustain$terminalEventStarted()) target.die(source);
     }
 
     static void finishRemoval(LivingEntity target, boolean direct) {

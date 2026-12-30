@@ -7,6 +7,7 @@ public interface TerminalDeathStateAccess {
     void endsustain$setTerminal(boolean enabled);
     boolean endsustain$deathTransactionStarted();
     void endsustain$zeroTerminalHealth();
+    void endsustain$setTerminalSource(DamageSource source);
     boolean endsustain$terminalLootStarted();
     boolean endsustain$terminalEventStarted();
     void endsustain$enterTerminalEvent();

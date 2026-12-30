@@ -1,6 +1,8 @@
 package com.endsustain.mixin;
 
 import com.endsustain.combat.TerminalDeathStateAccess;
+import com.endsustain.combat.TerminalDataAccess;
+import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.List;
@@ -31,6 +33,29 @@ public abstract class LivingEntityTerminalStateMixin implements TerminalDeathSta
     @Unique private boolean endsustain$event;
     @Unique private boolean endsustain$loot;
     @Unique private boolean endsustain$watchDead;
+    @Unique private EntityDataAccessor<Float> endsustain$healthSlot;
+    @Unique private DamageSource endsustain$terminalSource;
+
+    @Override public void endsustain$setTerminalSource(DamageSource source) {
+        endsustain$terminalSource = source;
+    }
+
+    @ModifyVariable(method = "die", at = @At("HEAD"), argsOnly = true)
+    private DamageSource endsustain$preserveHit(DamageSource source) {
+        return endsustain$terminal && endsustain$terminalSource != null ? endsustain$terminalSource : source;
+    }
+
+    @Inject(method = "baseTick", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;tickDeath()V"))
+    private void endsustain$enterAnimation(CallbackInfo ci) {
+        if (endsustain$terminal && ((LivingEntity) (Object) this).getEntityData() instanceof TerminalDataAccess data)
+            data.endsustain$observeAnimation(true);
+    }
+
+    @Inject(method = "baseTick", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;tickDeath()V", shift = At.Shift.AFTER))
+    private void endsustain$leaveAnimation(CallbackInfo ci) {
+        if (endsustain$terminal && ((LivingEntity) (Object) this).getEntityData() instanceof TerminalDataAccess data)
+            data.endsustain$observeAnimation(false);
+    }
 
     @Override public void endsustain$watchPrematureDeath() { endsustain$watchDead = !dead; }
     @Override public boolean endsustain$prematureDeath() {
@@ -60,6 +85,8 @@ public abstract class LivingEntityTerminalStateMixin implements TerminalDeathSta
     @Unique private float endsustain$ceiling;
 
     @Override public boolean endsustain$rejectRestore(int dataId,float value) {
+        if (endsustain$terminal && endsustain$healthSlot != null && dataId == endsustain$healthSlot.getId())
+            return value != 0;
         if (dataId!=DATA_HEALTH_ID.getId()) return false;
         if ((Object)this instanceof com.endsustain.entity.boss.FinaleEndsustainEntity boss) return boss.rejectHealthWrite(value);
         if (endsustain$starfallDeath || endsustain$terminal) return value!=0;
@@ -127,6 +154,12 @@ public abstract class LivingEntityTerminalStateMixin implements TerminalDeathSta
             endsustain$event = false;
             endsustain$loot = false;
             endsustain$watchDead = false;
+            endsustain$terminalSource = null;
+            endsustain$healthSlot = null;
+            if (((LivingEntity) (Object) this).getEntityData() instanceof TerminalDataAccess data) {
+                data.endsustain$observeAnimation(false);
+                data.endsustain$takeProgress();
+            }
         }
     }
     @Override public boolean endsustain$deathTransactionStarted() { return dead; }
@@ -137,7 +170,15 @@ public abstract class LivingEntityTerminalStateMixin implements TerminalDeathSta
     @Override public void endsustain$zeroTerminalHealth() {
         if (!endsustain$terminal) return;
         LivingEntity self = (LivingEntity) (Object) this;
-        self.getEntityData().set(DATA_HEALTH_ID, 0F, true);
+        var data = self.getEntityData();
+        // 只接纳一次真实读血期间唯一且与返回值一致的浮点槽，其他属性一律不写。
+        if (!(self instanceof ServerPlayer) && data instanceof TerminalDataAccess probe) {
+            endsustain$healthSlot = probe.endsustain$healthSlot();
+            if (endsustain$healthSlot != null && endsustain$healthSlot.getId() != DATA_HEALTH_ID.getId()) {
+                data.set(endsustain$healthSlot, 0F, true);
+            }
+        }
+        data.set(DATA_HEALTH_ID, 0F, true);
     }
 
     /** A stopped subclass is not a completed transaction. Invoke only vanilla LivingEntity.die here. */

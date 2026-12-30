@@ -2,6 +2,11 @@ package com.endsustain.entity.boss;
 
 import java.io.IOException;
 import java.util.*;
+import com.endsustain.compat.CompatHandler;
+import com.endsustain.item.ModItems;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.EntityLeaveLevelEvent;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.entity.player.Player;
@@ -93,10 +98,27 @@ public final class FinaleWeaponGuard {
             return false;
         }
     }
+    @SubscribeEvent(priority=EventPriority.LOWEST)
+    public static void launched(EntityJoinLevelEvent event) {
+        if (!event.loadedFromDisk() && event.getLevel() instanceof ServerLevel level
+                && level.getServer().isSameThread() && CompatHandler.hasFinaleBlade())
+            FinaleBladeWeaponCompat.launched(event.getEntity());
+    }
+    @SubscribeEvent
+    public static void left(EntityLeaveLevelEvent event) {
+        if (event.getLevel() instanceof ServerLevel level && level.getServer().isSameThread()
+                && CompatHandler.hasFinaleBlade()) FinaleBladeWeaponCompat.left(event.getEntity());
+    }
+    @SubscribeEvent
+    public static void stopped(net.minecraftforge.event.server.ServerStoppedEvent event) {
+        if (CompatHandler.hasFinaleBlade()) FinaleBladeWeaponCompat.clear();
+    }
     @SubscribeEvent(priority=EventPriority.HIGHEST)
     public static void release(LivingEntityUseItemEvent.Stop event) {
-        if (!(event.getEntity() instanceof Player player) || event.getItem().isEmpty()
-                || !CACHE.get(event.getItem().getItem().getClass()).area()) return;
+        ItemStack item=event.getItem();
+        if (!(event.getEntity() instanceof Player player) || item.isEmpty()
+                || item.is(ModItems.ENDSUSTAIN_BLADE.get()) || !CACHE.get(item.getItem().getClass()).area()
+                || CompatHandler.hasFinaleBlade() && FinaleBladeWeaponCompat.isWeapon(player.level(),item)) return;
         // Never retire an unrelated encounter just because a player charged an area item.
         if (player.level() instanceof net.minecraft.server.level.ServerLevel server) {
             if (!FinaleHealth.hasEncounter(server)) return;
