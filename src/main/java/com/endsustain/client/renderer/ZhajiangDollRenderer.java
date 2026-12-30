@@ -19,48 +19,36 @@ public class ZhajiangDollRenderer extends GeoItemRenderer<ZhajiangDollItem> {
     public void renderByItem(ItemStack stack, ItemDisplayContext displayContext,
                              PoseStack poseStack, MultiBufferSource bufferSource,
                              int packedLight, int packedOverlay) {
+        if (stack == null || stack.isEmpty()) return;
         poseStack.pushPose();
         try {
-            if (displayContext == ItemDisplayContext.GUI) {
-                poseStack.translate(0.985D, -0.2925D, 0.0D);
-                poseStack.scale(0.52F, 0.52F, 0.52F);
-            } else if (displayContext == ItemDisplayContext.FIXED) {
-                // 展示框使用固定物品坐标；玩偶模型约 4.5 格可见高度，需要缩小到框内。
-                poseStack.translate(0.5D, 0.08D, 0.0D);
-                poseStack.scale(0.20F, 0.20F, 0.20F);
-            } else {
-                poseStack.translate(0.36D, 0.02D, 0.0D);
-                poseStack.scale(0.36F, 0.36F, 0.36F);
-            }
-            poseStack.mulPose(Axis.YP.rotationDegrees(180.0F));
-            ItemStack renderedStack = stack == null ? ItemStack.EMPTY : stack;
-            super.renderByItem(renderedStack, displayContext, poseStack, bufferSource, packedLight, packedOverlay);
+            // 两件物品共用小蘸酱的骨架中心，抵消 GeckoLib 4.4.9 的物品平移。
+            float height = displayContext == ItemDisplayContext.GUI ? .91F : .78F;
+            float scale = height * 16F / 36.5F;
+            poseStack.translate(.5, .5, .5);
+            poseStack.scale(scale, scale, scale);
+            poseStack.mulPose(Axis.YP.rotationDegrees(180));
+            poseStack.translate(-.5, -.51 - 18.25 / 16, -.5);
+            super.renderByItem(stack, displayContext, poseStack, bufferSource, packedLight, packedOverlay);
         } finally {
             poseStack.popPose();
         }
     }
 
     private static final class DollModel extends GeoModel<ZhajiangDollItem> {
-        private static final ResourceLocation MODEL =
-                new ResourceLocation("endsustain", "geo/zhajiang_doll.geo.json");
-        private static final ResourceLocation TEXTURE =
-                new ResourceLocation("endsustain", "textures/item/zhajiang_doll.png");
-        private static final ResourceLocation ANIMATION =
-                new ResourceLocation("endsustain", "animations/zhajiang_doll.animation.json");
-
         @Override
         public ResourceLocation getModelResource(ZhajiangDollItem item) {
-            return MODEL;
+            return SmallZhanjiangAssets.MODEL;
         }
 
         @Override
         public ResourceLocation getTextureResource(ZhajiangDollItem item) {
-            return TEXTURE;
+            return SmallZhanjiangAssets.TEXTURE;
         }
 
         @Override
         public ResourceLocation getAnimationResource(ZhajiangDollItem item) {
-            return ANIMATION;
+            return SmallZhanjiangAssets.ANIMATIONS;
         }
     }
 }
