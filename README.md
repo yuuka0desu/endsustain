@@ -65,7 +65,7 @@ Iron's Spellbooks、Yes Steve Model、Goety、Goety Revelation 提供兼容。
 （遭遇 / 敌对 / 终结技 / 死亡尾段）。曲目内部的分段编排负责情绪起伏，
 避免频繁切歌造成的听感断裂。
 
-**音频文件不入库**（体积与版权考虑）。需要自行放置 `.ogg` 到：
+**正式发布包内置战斗音乐**。源码仓库不包含音频（体积与版权考虑），从源码自行构建时需把 `.ogg` 放到：
 
 ```
 src/main/resources/assets/endsustain/sounds/music/finale_battle.ogg
